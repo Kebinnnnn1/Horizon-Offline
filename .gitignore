@@ -1,19 +1,14 @@
-# Build outputs and local binaries (never commit game or launcher binaries)
-build/
+# Rust / build outputs and local binaries (never commit game or launcher binaries)
+target/
 dist/
 installer/Output/
 installer/payload/
-*.spec
 *.exe
 *.dll
 *.hmod
 *.wasm
 *.zip
 *.tar.xz
-
-# Python cache
-__pycache__/
-*.py[cod]
 
 # Local environment / OS artifacts
 .DS_Store

@@ -1,15 +1,22 @@
 ; Horizon Offline Launcher — Windows Installer (Inno Setup 6)
-; Build locally:
-;   .\build-launcher.ps1
+;
+; Standalone launcher installer:
+;   cargo build --release
 ;   ISCC.exe /DAppVersion=0.1.0 installer\Horizon-Offline.iss
-; Optional extra payload (e.g. bundled horizon-client.exe / horizon-prepare.exe):
-;   ISCC.exe /DAppVersion=0.1.0 /DPayloadDir=installer\payload installer\Horizon-Offline.iss
+;
+; All-in-one installer bundling the Horizon Rust engine (horizon-client.exe,
+; horizon-prepare.exe, exporters, horizon-wasm-std.wasm, LGPL licenses):
+;   ISCC.exe /DAppVersion=0.1.0 /DPayloadDir=installer\payload\horizon installer\Horizon-Offline.iss
 
 #ifndef AppVersion
   #define AppVersion "0.1.0"
 #endif
 
-#define AppName "Horizon Offline Launcher"
+#ifndef LauncherExe
+  #define LauncherExe "..\target\release\HorizonOffline.exe"
+#endif
+
+#define AppName "Horizon Offline"
 #define AppExeName "HorizonOffline.exe"
 #define AppPublisher "Kebinnnnn1"
 #define AppURL "https://github.com/Kebinnnnn1/Horizon-Offline"
@@ -45,7 +52,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "Create a &Desktop shortcut"; GroupDescription: "Additional shortcuts:"
 
 [Files]
-Source: "..\dist\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#LauncherExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\scripts\fetch-minecraft.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "..\scripts\setup-offline.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "..\scripts\build-local-sdk.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion

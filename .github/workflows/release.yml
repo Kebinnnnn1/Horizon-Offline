@@ -10,23 +10,36 @@ on:
         description: "Release version (e.g. 0.1.0)"
         required: false
         default: "0.1.0"
+      engine_url:
+        description: "Optional URL to horizon-engine-windows-x64.zip to bundle horizon-client.exe into the installer"
+        required: false
+        default: ""
 
 permissions:
   contents: write
 
 jobs:
   build-release:
-    name: Build HorizonOffline.exe & Windows Installer
+    name: Build Rust HorizonOffline.exe & Windows Installer
     runs-on: windows-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Python
-        uses: actions/setup-python@v5
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
         with:
-          python-version: "3.12"
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
 
       - name: Resolve version
         id: version
@@ -40,17 +53,17 @@ jobs:
             $ver = "0.1.0"
           }
           "value=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          Write-Host "Building Horizon Offline Launcher v$ver"
+          Write-Host "Building Horizon Offline v$ver"
 
-      - name: Run Python unit tests
+      - name: Run Rust unit tests
         shell: pwsh
-        run: python -m unittest discover -s tests -v
+        run: cargo test --verbose
 
       - name: Validate PowerShell scripts
         shell: pwsh
         run: |
           $errors = @()
-          foreach ($file in Get-ChildItem "scripts\*.ps1") {
+          foreach ($file in Get-ChildItem "scripts\*.ps1", "package-installer.ps1") {
             $parseErrors = $null
             [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$parseErrors) | Out-Null
             if ($parseErrors -and $parseErrors.Count -gt 0) {
@@ -62,14 +75,39 @@ jobs:
           }
           Write-Host "All PowerShell scripts parsed cleanly."
 
-      - name: Build HorizonOffline.exe (PyInstaller)
+      - name: Build native Rust HorizonOffline.exe
         shell: pwsh
         run: |
-          python -m pip install --upgrade pip pyinstaller
-          pyinstaller --noconfirm --clean --onefile --windowed --name HorizonOffline main.py
-          if (-not (Test-Path "dist\HorizonOffline.exe")) {
-            throw "dist\HorizonOffline.exe was not created."
+          cargo build --release
+          if (-not (Test-Path "target\release\HorizonOffline.exe")) {
+            throw "target\release\HorizonOffline.exe was not built."
           }
+
+      - name: Fetch optional Horizon Rust engine bundle
+        id: engine
+        shell: pwsh
+        env:
+          INPUT_ENGINE_URL: ${{ inputs.engine_url }}
+          VAR_ENGINE_URL: ${{ vars.HORIZON_ENGINE_URL }}
+        run: |
+          $url = if ($env:INPUT_ENGINE_URL) { $env:INPUT_ENGINE_URL } else { $env:VAR_ENGINE_URL }
+          if (-not $url) {
+            Write-Host "No HORIZON_ENGINE_URL configured; building standalone launcher installer."
+            "bundled=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            return
+          }
+          $zip = "installer\horizon-engine.zip"
+          $dest = "installer\payload\horizon"
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          Write-Host "Downloading Horizon engine archive from $url ..."
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          Expand-Archive -Force -Path $zip -DestinationPath $dest
+          Remove-Item -Force $zip
+          if (-not (Test-Path "$dest\horizon-client.exe")) {
+            throw "Downloaded engine archive did not contain horizon-client.exe at its root."
+          }
+          "bundled=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Staged Horizon engine runtime into $dest"
 
       - name: Ensure Inno Setup 6 is available
         shell: pwsh
@@ -87,17 +125,18 @@ jobs:
         shell: pwsh
         run: |
           $ver = "${{ steps.version.outputs.value }}"
-          & "$env:ISCC" "/DAppVersion=$ver" "installer\Horizon-Offline.iss"
+          $args = @("/DAppVersion=$ver")
+          if ("${{ steps.engine.outputs.bundled }}" -eq "true") {
+            $args += "/DPayloadDir=payload\horizon"
+          }
+          $args += "installer\Horizon-Offline.iss"
+          & "$env:ISCC" @args
           if ($LASTEXITCODE -ne 0) {
             throw "ISCC failed with exit code $LASTEXITCODE"
           }
 
           $setupExe = "installer\Output\Horizon-Offline-Setup-$ver.exe"
-          $portableExe = "dist\HorizonOffline.exe"
-          if (-not (Test-Path $setupExe)) {
-            throw "Expected installer not found: $setupExe"
-          }
-
+          $portableExe = "target\release\HorizonOffline.exe"
           $lines = @()
           foreach ($file in @($setupExe, $portableExe)) {
             $hash = (Get-FileHash -Algorithm SHA256 -Path $file).Hash.ToLowerInvariant()
@@ -112,7 +151,7 @@ jobs:
           name: Horizon-Offline-${{ steps.version.outputs.value }}
           path: |
             installer/Output/Horizon-Offline-Setup-${{ steps.version.outputs.value }}.exe
-            dist/HorizonOffline.exe
+            target/release/HorizonOffline.exe
             installer/Output/SHA256SUMS.txt
 
       - name: Publish GitHub Release
@@ -122,5 +161,5 @@ jobs:
           generate_release_notes: true
           files: |
             installer/Output/Horizon-Offline-Setup-${{ steps.version.outputs.value }}.exe
-            dist/HorizonOffline.exe
+            target/release/HorizonOffline.exe
             installer/Output/SHA256SUMS.txt

@@ -1,0 +1,682 @@
+//! Horizon Rust engine discovery, offline settings, `horizon-prepare` runner, and `.hmod` manager.
+
+use std::collections::{BTreeMap, HashSet};
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub const PINNED_MC_VERSION: &str = "26.3";
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HorizonBuild {
+    pub label: String,
+    pub root: PathBuf,
+    pub client_exe: PathBuf,
+    pub prepare_exe: Option<PathBuf>,
+    pub resources_dir: Option<PathBuf>,
+    pub kind: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModInfo {
+    pub mod_id: String,
+    pub name: String,
+    pub version: String,
+    pub kind: String,
+    pub path: PathBuf,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LauncherSettings {
+    pub username: String,
+    pub mc_version: String,
+    pub game_dir: String,
+    pub minecraft_dir: String,
+    pub horizon_dir: String,
+    pub resources_dir: String,
+    pub server_address: String,
+    pub fullscreen: bool,
+    pub extra_args: String,
+    pub include_server: bool,
+    pub include_assets: bool,
+    pub download_jobs: usize,
+}
+
+impl Default for LauncherSettings {
+    fn default() -> Self {
+        Self {
+            username: "Player".to_owned(),
+            mc_version: PINNED_MC_VERSION.to_owned(),
+            game_dir: default_game_dir().to_string_lossy().into_owned(),
+            minecraft_dir: default_minecraft_dir().to_string_lossy().into_owned(),
+            horizon_dir: String::new(),
+            resources_dir: String::new(),
+            server_address: String::new(),
+            fullscreen: false,
+            extra_args: String::new(),
+            include_server: true,
+            include_assets: true,
+            download_jobs: 12,
+        }
+    }
+}
+
+pub fn app_data_dir() -> PathBuf {
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        return PathBuf::from(appdata).join("horizon-offline");
+    }
+    PathBuf::from(".").join(".horizon-offline")
+}
+
+pub fn default_game_dir() -> PathBuf {
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let roaming = PathBuf::from(&appdata).join("horizon");
+        if roaming.is_dir() {
+            return roaming;
+        }
+    }
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let legacy = PathBuf::from(profile).join("horizon-game");
+        if legacy.is_dir() {
+            return legacy;
+        }
+    }
+    app_data_dir().join("game")
+}
+
+pub fn default_minecraft_dir() -> PathBuf {
+    app_data_dir().join("minecraft")
+}
+
+pub fn default_resources_dir(version: &str) -> PathBuf {
+    app_data_dir().join("resources").join(version)
+}
+
+pub fn exe_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub fn load_settings() -> LauncherSettings {
+    let path = app_data_dir().join("launcher-settings.json");
+    if let Ok(raw) = fs::read_to_string(&path)
+        && let Ok(parsed) = serde_json::from_str::<LauncherSettings>(&raw)
+    {
+        return parsed;
+    }
+    LauncherSettings::default()
+}
+
+pub fn save_settings(settings: &LauncherSettings) -> Result<(), String> {
+    let path = app_data_dir().join("launcher-settings.json");
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+    }
+    let body = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
+    fs::write(&path, format!("{body}\n")).map_err(|e| format!("write {}: {e}", path.display()))
+}
+
+fn resolve_build_resources(build_root: &Path, versions_parent: Option<&Path>) -> Option<PathBuf> {
+    let direct = build_root
+        .join(".local")
+        .join("horizon-client")
+        .join(PINNED_MC_VERSION);
+    if direct.is_dir() {
+        return Some(direct);
+    }
+    let native_meta = build_root.join("native-mods.json");
+    if let (Ok(raw), Some(vp)) = (fs::read_to_string(&native_meta), versions_parent)
+        && let Ok(val) = serde_json::from_str::<Value>(&raw)
+        && let Some(base_tag) = val.get("base").and_then(Value::as_str)
+    {
+        let base_res = vp
+            .join(base_tag)
+            .join(".local")
+            .join("horizon-client")
+            .join(PINNED_MC_VERSION);
+        if base_res.is_dir() {
+            return Some(base_res);
+        }
+    }
+    let fallback = default_resources_dir(PINNED_MC_VERSION);
+    fallback.is_dir().then_some(fallback)
+}
+
+fn inspect_build_folder(
+    folder: &Path,
+    kind: &str,
+    versions_parent: Option<&Path>,
+    label_prefix: &str,
+) -> Option<HorizonBuild> {
+    let exe_name = if cfg!(windows) {
+        "horizon-client.exe"
+    } else {
+        "horizon-client"
+    };
+    let prep_name = if cfg!(windows) {
+        "horizon-prepare.exe"
+    } else {
+        "horizon-prepare"
+    };
+
+    let mut client = folder.join(exe_name);
+    if !client.is_file() {
+        let mut found = None;
+        for prof in ["target/fast", "target/release", "target/debug"] {
+            let cand = folder.join(prof).join(exe_name);
+            if cand.is_file() {
+                found = Some(cand);
+                break;
+            }
+        }
+        client = found?;
+    }
+
+    let prepare = client
+        .parent()
+        .map(|p| p.join(prep_name))
+        .filter(|p| p.is_file())
+        .or_else(|| {
+            let alt = folder.join(prep_name);
+            alt.is_file().then_some(alt)
+        });
+
+    let resources_dir = resolve_build_resources(folder, versions_parent);
+    let base_name = folder
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Horizon");
+    let mut label = if label_prefix.is_empty() {
+        base_name.to_owned()
+    } else {
+        format!("{label_prefix}: {base_name}")
+    };
+
+    if let Ok(raw) = fs::read_to_string(folder.join("native-mods.json"))
+        && let Ok(val) = serde_json::from_str::<Value>(&raw)
+        && let Some(mods) = val.get("mods").and_then(Value::as_array)
+        && !mods.is_empty()
+    {
+        let names: Vec<&str> = mods
+            .iter()
+            .filter_map(|m| m.get("id").and_then(Value::as_str))
+            .collect();
+        if !names.is_empty() {
+            label = format!("{base_name} [{}]", names.join(", "));
+        }
+    }
+
+    Some(HorizonBuild {
+        label,
+        root: folder.to_path_buf(),
+        client_exe: client,
+        prepare_exe: prepare,
+        resources_dir,
+        kind: kind.to_owned(),
+    })
+}
+
+/// Discovers usable Horizon client binaries: custom folder, bundled `{app}/horizon`,
+/// official Horizon Launcher version store, and local Desktop checkout.
+pub fn discover_horizon_builds(custom_dir: &str, app_dir: &Path) -> Vec<HorizonBuild> {
+    let mut builds = Vec::new();
+    let mut seen = HashSet::new();
+
+    let mut push = |b: Option<HorizonBuild>| {
+        if let Some(build) = b {
+            let key = build
+                .client_exe
+                .canonicalize()
+                .unwrap_or_else(|_| build.client_exe.clone())
+                .to_string_lossy()
+                .to_ascii_lowercase();
+            if seen.insert(key) {
+                builds.push(build);
+            }
+        }
+    };
+
+    if !custom_dir.trim().is_empty() {
+        let mut p = PathBuf::from(custom_dir.trim());
+        if p.is_file() {
+            if let Some(parent) = p.parent() {
+                p = parent.to_path_buf();
+            }
+        }
+        if p.is_dir() {
+            push(inspect_build_folder(&p, "custom", None, "Custom"));
+        }
+    }
+
+    // Bundled runtime shipped inside the Inno Setup installer ({app}/horizon)
+    let bundled = app_dir.join("horizon");
+    if bundled.is_dir() {
+        push(inspect_build_folder(&bundled, "bundled", None, "Bundled"));
+    }
+    push(inspect_build_folder(app_dir, "bundled", None, "Bundled"));
+
+    // Official Horizon Launcher versions (%APPDATA%\horizon-launcher\versions)
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let versions_dir = PathBuf::from(appdata)
+            .join("horizon-launcher")
+            .join("versions");
+        if let Ok(rd) = fs::read_dir(&versions_dir) {
+            let mut dirs: Vec<PathBuf> = rd
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_dir()
+                        && p.file_name()
+                            .and_then(|s| s.to_str())
+                            .is_some_and(|n| !n.starts_with('.'))
+                })
+                .collect();
+            dirs.sort_by_key(|p| {
+                let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                let rank = if name.starts_with("native-") {
+                    0
+                } else if name.starts_with("developer-") {
+                    1
+                } else {
+                    2
+                };
+                (rank, name.to_owned())
+            });
+            for entry in dirs {
+                let name = entry.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                let kind = if name.starts_with("native-") {
+                    "native"
+                } else if name.starts_with("developer-") {
+                    "developer"
+                } else {
+                    "release"
+                };
+                push(inspect_build_folder(&entry, kind, Some(&versions_dir), ""));
+            }
+        }
+    }
+
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let checkout = PathBuf::from(profile).join("Desktop").join("Horizon");
+        if checkout.is_dir() {
+            push(inspect_build_folder(&checkout, "checkout", None, "Checkout"));
+        }
+    }
+
+    builds
+}
+
+pub fn read_mods_txt(game_dir: &Path) -> (BTreeMap<String, bool>, Vec<String>) {
+    let mut states = BTreeMap::new();
+    let mut others = Vec::new();
+    let Ok(raw) = fs::read_to_string(game_dir.join("horizon-mods.txt")) else {
+        return (states, others);
+    };
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("mod.")
+            && let Some((id, val)) = rest.split_once(':')
+        {
+            states.insert(id.trim().to_owned(), val.trim().eq_ignore_ascii_case("true"));
+        } else if !trimmed.is_empty() {
+            others.push(line.to_owned());
+        }
+    }
+    (states, others)
+}
+
+pub fn write_mods_txt(
+    game_dir: &Path,
+    states: &BTreeMap<String, bool>,
+    others: &[String],
+) -> Result<(), String> {
+    fs::create_dir_all(game_dir).map_err(|e| format!("mkdir {}: {e}", game_dir.display()))?;
+    let mut lines: Vec<String> = states
+        .iter()
+        .map(|(id, on)| format!("mod.{id}:{}", if *on { "true" } else { "false" }))
+        .collect();
+    lines.extend(others.iter().cloned());
+    fs::write(
+        game_dir.join("horizon-mods.txt"),
+        format!("{}\n", lines.join("\n")),
+    )
+    .map_err(|e| format!("write horizon-mods.txt: {e}"))
+}
+
+pub fn inspect_hmod(path: &Path) -> Option<(String, String, String, String)> {
+    let (raw_toml, has_wasm) = if path.is_file()
+        && path
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("hmod"))
+    {
+        let file = File::open(path).ok()?;
+        let mut archive = zip::ZipArchive::new(file).ok()?;
+        let has_wasm = archive.by_name("mod.wasm").is_ok();
+        let mut entry = archive.by_name("horizon-mod.toml").ok()?;
+        let mut buf = String::new();
+        entry.read_to_string(&mut buf).ok()?;
+        (buf, has_wasm)
+    } else if path.is_dir() && path.join("horizon-mod.toml").is_file() {
+        let buf = fs::read_to_string(path.join("horizon-mod.toml")).ok()?;
+        let has_wasm = path.join("mod.wasm").is_file();
+        (buf, has_wasm)
+    } else {
+        return None;
+    };
+
+    let parsed: toml::Value = toml::from_str(&raw_toml).ok()?;
+    let id = parsed
+        .get("id")
+        .and_then(toml::Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            path.file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("unknown")
+                .to_owned()
+        });
+    let name = parsed
+        .get("name")
+        .and_then(toml::Value::as_str)
+        .unwrap_or(&id)
+        .to_owned();
+    let version = parsed
+        .get("version")
+        .and_then(toml::Value::as_str)
+        .unwrap_or("0.0.0")
+        .to_owned();
+    let kind = if parsed.get("native").is_some() {
+        "native"
+    } else if has_wasm {
+        "wasm"
+    } else {
+        "content"
+    };
+    Some((id, name, version, kind.to_owned()))
+}
+
+pub fn scan_installed_mods(game_dir: &Path) -> Vec<ModInfo> {
+    let (states, _) = read_mods_txt(game_dir);
+    let mut mods = Vec::new();
+    for sub in ["horizon-mods", "horizon-native-mods"] {
+        let dir = game_dir.join(sub);
+        let Ok(rd) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+        entries.sort();
+        for entry in entries {
+            if entry
+                .file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|n| n.starts_with('.'))
+            {
+                continue;
+            }
+            if let Some((mod_id, name, version, kind)) = inspect_hmod(&entry) {
+                let enabled = states.get(&mod_id).copied().unwrap_or(false);
+                mods.push(ModInfo {
+                    mod_id,
+                    name,
+                    version,
+                    kind,
+                    path: entry,
+                    enabled,
+                });
+            }
+        }
+    }
+    mods
+}
+
+pub fn set_mod_enabled(game_dir: &Path, mod_id: &str, enabled: bool) -> Result<(), String> {
+    let (mut states, others) = read_mods_txt(game_dir);
+    states.insert(mod_id.to_owned(), enabled);
+    write_mods_txt(game_dir, &states, &others)
+}
+
+pub fn sanitize_username(username: &str) -> String {
+    let clean: String = username
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .take(16)
+        .collect();
+    if clean.len() < 3 {
+        "Player".to_owned()
+    } else {
+        clean
+    }
+}
+
+pub fn ensure_offline_player_name(game_dir: &Path, username: &str) -> Result<String, String> {
+    let clean = sanitize_username(username);
+    fs::create_dir_all(game_dir).map_err(|e| format!("mkdir {}: {e}", game_dir.display()))?;
+    fs::write(game_dir.join("horizon-player.txt"), format!("name:{clean}\n"))
+        .map_err(|e| format!("write horizon-player.txt: {e}"))?;
+    Ok(clean)
+}
+
+pub fn build_launch_args(
+    build: &HorizonBuild,
+    game_dir: &Path,
+    resources_dir: Option<&Path>,
+    username: &str,
+    fullscreen: bool,
+    server_address: &str,
+    extra_args: &str,
+) -> Vec<String> {
+    let clean = sanitize_username(username);
+    let mut args = vec![
+        "--game-dir".to_owned(),
+        game_dir.to_string_lossy().into_owned(),
+        "--name".to_owned(),
+        clean,
+    ];
+    if let Some(res) = resources_dir.or(build.resources_dir.as_deref()) {
+        args.push("--resources".to_owned());
+        args.push(res.to_string_lossy().into_owned());
+    }
+    if fullscreen {
+        args.push("--fullscreen".to_owned());
+    }
+    if !server_address.trim().is_empty() {
+        args.push("--server".to_owned());
+        args.push(server_address.trim().to_owned());
+    }
+    for token in extra_args.split_whitespace() {
+        args.push(token.to_owned());
+    }
+    args
+}
+
+pub fn launch_horizon_client(
+    build: &HorizonBuild,
+    game_dir: &Path,
+    resources_dir: Option<&Path>,
+    username: &str,
+    fullscreen: bool,
+    server_address: &str,
+    extra_args: &str,
+) -> Result<(), String> {
+    let clean = ensure_offline_player_name(game_dir, username)?;
+    let args = build_launch_args(
+        build,
+        game_dir,
+        resources_dir,
+        &clean,
+        fullscreen,
+        server_address,
+        extra_args,
+    );
+    let mut cmd = Command::new(&build.client_exe);
+    cmd.args(&args);
+    if let Some(parent) = build.client_exe.parent() {
+        cmd.current_dir(parent);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.spawn()
+        .map_err(|e| format!("Failed to start {}: {e}", build.client_exe.display()))?;
+    Ok(())
+}
+
+pub fn run_horizon_prepare(
+    build: &HorizonBuild,
+    minecraft_dir: &Path,
+    output_dir: &Path,
+    server_jar: Option<&Path>,
+    on_log: &(dyn Fn(&str) + Sync),
+) -> Result<(), String> {
+    let prep = build
+        .prepare_exe
+        .as_ref()
+        .filter(|p| p.is_file())
+        .ok_or_else(|| "horizon-prepare.exe was not found next to the selected Horizon build.".to_owned())?;
+    fs::create_dir_all(output_dir).map_err(|e| format!("mkdir {}: {e}", output_dir.display()))?;
+
+    let mut cmd = Command::new(prep);
+    cmd.arg("--prepare")
+        .arg("--root")
+        .arg(&build.root)
+        .arg("--minecraft-dir")
+        .arg(minecraft_dir)
+        .arg("--output")
+        .arg(output_dir);
+    if let Some(sjar) = server_jar
+        && sjar.is_file()
+    {
+        cmd.arg("--server-jar").arg(sjar);
+    }
+    cmd.current_dir(&build.root)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    on_log(&format!("Running horizon-prepare ({})...", prep.display()));
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to start horizon-prepare: {e}"))?;
+
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    std::thread::scope(|s| {
+        if let Some(out) = stdout {
+            s.spawn(move || {
+                for line in BufReader::new(out).lines().map_while(Result::ok) {
+                    on_log(&line);
+                }
+            });
+        }
+        if let Some(err) = stderr {
+            s.spawn(move || {
+                for line in BufReader::new(err).lines().map_while(Result::ok) {
+                    on_log(&line);
+                }
+            });
+        }
+    });
+
+    let status = child
+        .wait()
+        .map_err(|e| format!("horizon-prepare wait failed: {e}"))?;
+    if !status.success() {
+        return Err(format!("horizon-prepare exited with status {status}"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn offline_username_and_launch_args_work() {
+        assert_eq!(sanitize_username("  Kebin!!_99 "), "Kebin_99");
+        assert_eq!(sanitize_username("a"), "Player");
+
+        let dir = std::env::temp_dir().join(format!("horizon_offline_args_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let build = HorizonBuild {
+            label: "Bundled".to_owned(),
+            root: dir.clone(),
+            client_exe: dir.join("horizon-client.exe"),
+            prepare_exe: None,
+            resources_dir: Some(dir.join("res")),
+            kind: "bundled".to_owned(),
+        };
+        let args = build_launch_args(&build, &dir, None, "Kebin", true, "", "--render-distance 16");
+        assert!(args.contains(&"--name".to_owned()));
+        assert!(args.contains(&"Kebin".to_owned()));
+        assert!(args.contains(&"--fullscreen".to_owned()));
+        assert!(args.contains(&"--render-distance".to_owned()));
+    }
+
+    #[test]
+    fn mod_scan_and_toggle_roundtrips() {
+        let dir = std::env::temp_dir().join(format!("horizon_offline_mods_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mods_dir = dir.join("horizon-mods");
+        fs::create_dir_all(&mods_dir).unwrap();
+        let hmod = mods_dir.join("demo.hmod");
+        {
+            let file = File::create(&hmod).unwrap();
+            let mut z = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("horizon-mod.toml", opts).unwrap();
+            z.write_all(b"id = \"demo\"\nname = \"Demo Mod\"\nversion = \"1.0.0\"\n")
+                .unwrap();
+            z.start_file("mod.wasm", opts).unwrap();
+            z.write_all(b"\0asm").unwrap();
+            z.finish().unwrap();
+        }
+
+        let mods = scan_installed_mods(&dir);
+        assert_eq!(mods.len(), 1);
+        assert_eq!(mods[0].mod_id, "demo");
+        assert_eq!(mods[0].kind, "wasm");
+        assert!(!mods[0].enabled);
+
+        set_mod_enabled(&dir, "demo", true).unwrap();
+        let (states, _) = read_mods_txt(&dir);
+        assert_eq!(states.get("demo"), Some(&true));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn discover_bundled_horizon_engine() {
+        let dir = std::env::temp_dir().join(format!("horizon_offline_disc_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let bundled = dir.join("horizon");
+        fs::create_dir_all(&bundled).unwrap();
+        let exe_name = if cfg!(windows) {
+            "horizon-client.exe"
+        } else {
+            "horizon-client"
+        };
+        fs::write(bundled.join(exe_name), b"").unwrap();
+        let builds = discover_horizon_builds("", &dir);
+        assert!(builds.iter().any(|b| b.kind == "bundled" && b.root == bundled));
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

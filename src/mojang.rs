@@ -1,0 +1,708 @@
+//! Official Mojang Piston Meta & Resources CDN client with SHA-1 verification.
+//!
+//! Uses only Mojang's official vanilla endpoints:
+//! - Master manifest : `https://piston-meta.mojang.com/mc/game/version_manifest_v2.json`
+//! - Version JSON    : `<entry.url>` (SHA-1 verified)
+//! - Client/Server   : `downloads.client` / `downloads.server` (SHA-1 verified)
+//! - Libraries       : OS-filtered Windows x64 libraries & natives (SHA-1 verified)
+//! - Assets          : `https://resources.download.minecraft.net/<first2>/<sha1>` (SHA-1 verified)
+
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::Value;
+use sha1::{Digest, Sha1};
+
+pub const MANIFEST_URL: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
+pub const RESOURCES_BASE_URL: &str = "https://resources.download.minecraft.net";
+const USER_AGENT: &str = "Horizon-Offline/0.1";
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct VersionManifest {
+    pub latest: LatestVersions,
+    pub versions: Vec<ManifestVersion>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[allow(dead_code)]
+pub struct LatestVersions {
+    pub release: String,
+    pub snapshot: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct ManifestVersion {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub url: String,
+    #[serde(rename = "releaseTime")]
+    pub release_time: String,
+    #[serde(default)]
+    pub sha1: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadItem {
+    pub url: String,
+    pub dest: PathBuf,
+    pub sha1: String,
+    pub size: Option<u64>,
+}
+
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+pub struct DownloadedVersion {
+    pub version_json: PathBuf,
+    pub client_jar: PathBuf,
+    pub server_jar: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct DownloadOptions {
+    pub include_server: bool,
+    pub include_assets: bool,
+    pub jobs: usize,
+}
+
+fn http_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(15))
+        .timeout_read(Duration::from_secs(45))
+        .user_agent(USER_AGENT)
+        .build()
+}
+
+pub fn fetch_manifest() -> Result<VersionManifest, String> {
+    let agent = http_agent();
+    let resp = agent
+        .get(MANIFEST_URL)
+        .call()
+        .map_err(|e| format!("Failed to fetch Mojang manifest: {e}"))?;
+    resp.into_json::<VersionManifest>()
+        .map_err(|e| format!("Invalid Mojang manifest JSON: {e}"))
+}
+
+pub fn sha1_hex(path: &Path) -> Result<String, String> {
+    let mut file = File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
+    let mut hasher = Sha1::new();
+    let mut buf = [0u8; 65_536];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("read {}: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    Ok(bytes_to_hex(&digest))
+}
+
+fn bytes_to_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+pub fn is_file_verified(path: &Path, expected_sha1: &str, expected_size: Option<u64>) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    if let Some(sz) = expected_size
+        && meta.len() != sz
+    {
+        return false;
+    }
+    if expected_sha1.is_empty() {
+        return true;
+    }
+    sha1_hex(path)
+        .map(|actual| actual.eq_ignore_ascii_case(expected_sha1))
+        .unwrap_or(false)
+}
+
+pub fn download_verified_file(
+    agent: &ureq::Agent,
+    item: &DownloadItem,
+    cancel: &AtomicBool,
+) -> Result<bool, String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Cancelled".to_owned());
+    }
+    if is_file_verified(&item.dest, &item.sha1, item.size) {
+        return Ok(false);
+    }
+    if let Some(parent) = item.dest.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+    }
+
+    let expected = item.sha1.to_ascii_lowercase();
+    let tmp_name = format!(
+        "{}.tmp.{:?}",
+        item.dest
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("dl"),
+        std::thread::current().id()
+    );
+    let tmp = item.dest.with_file_name(tmp_name);
+
+    for attempt in 1..=3 {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = fs::remove_file(&tmp);
+            return Err("Cancelled".to_owned());
+        }
+        let result: Result<(), String> = (|| {
+            let resp = agent
+                .get(&item.url)
+                .call()
+                .map_err(|e| format!("GET {}: {e}", item.url))?;
+            let mut reader = resp.into_reader();
+            let mut file =
+                File::create(&tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?;
+            let mut hasher = Sha1::new();
+            let mut buf = [0u8; 65_536];
+            loop {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("Cancelled".to_owned());
+                }
+                let n = reader
+                    .read(&mut buf)
+                    .map_err(|e| format!("read {}: {e}", item.url))?;
+                if n == 0 {
+                    break;
+                }
+                file.write_all(&buf[..n])
+                    .map_err(|e| format!("write {}: {e}", tmp.display()))?;
+                if !expected.is_empty() {
+                    hasher.update(&buf[..n]);
+                }
+            }
+            drop(file);
+
+            if !expected.is_empty() {
+                let actual = bytes_to_hex(&hasher.finalize());
+                if actual != expected {
+                    return Err(format!(
+                        "SHA-1 mismatch for {}: expected {expected}, got {actual}",
+                        item.url
+                    ));
+                }
+            }
+            let _ = fs::remove_file(&item.dest);
+            fs::rename(&tmp, &item.dest)
+                .map_err(|e| format!("rename {} -> {}: {e}", tmp.display(), item.dest.display()))?;
+            Ok(())
+        })();
+
+        match result {
+            Ok(()) => return Ok(true),
+            Err(err) => {
+                let _ = fs::remove_file(&tmp);
+                if err == "Cancelled" || attempt == 3 {
+                    return Err(err);
+                }
+                std::thread::sleep(Duration::from_millis(350 * attempt as u64));
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Evaluates Mojang `version.json` library `rules` for the target OS and architecture.
+pub fn library_allowed_for_os(library: &Value, os_name: &str, arch: &str) -> bool {
+    let Some(rules) = library.get("rules").and_then(Value::as_array) else {
+        return true;
+    };
+    if rules.is_empty() {
+        return true;
+    }
+    let arch_l = arch.to_ascii_lowercase();
+    let is_x64 = matches!(arch_l.as_str(), "x64" | "x86_64" | "amd64");
+    let mut allowed = false;
+
+    for rule in rules {
+        if rule.get("features").is_some_and(|v| !v.is_null()) {
+            continue;
+        }
+        let mut matches_os = true;
+        if let Some(os_obj) = rule.get("os").and_then(Value::as_object) {
+            if let Some(name) = os_obj.get("name").and_then(Value::as_str)
+                && !name.eq_ignore_ascii_case(os_name)
+            {
+                matches_os = false;
+            }
+            if let Some(rule_arch) = os_obj.get("arch").and_then(Value::as_str) {
+                let ra = rule_arch.to_ascii_lowercase();
+                let arch_ok = if is_x64 {
+                    matches!(ra.as_str(), "x64" | "x86_64" | "amd64")
+                } else {
+                    ra == arch_l
+                };
+                if !arch_ok {
+                    matches_os = false;
+                }
+            }
+        }
+        if matches_os {
+            allowed = rule.get("action").and_then(Value::as_str) == Some("allow");
+        }
+    }
+    allowed
+}
+
+pub fn collect_library_downloads(
+    version_meta: &Value,
+    out_dir: &Path,
+    os_name: &str,
+    arch: &str,
+) -> Vec<DownloadItem> {
+    let libs_root = out_dir.join("libraries");
+    let mut items = Vec::new();
+    let mut seen = HashSet::new();
+    let classifier_keys: &[&str] = if os_name.eq_ignore_ascii_case("windows") {
+        &["natives-windows", "natives-windows-64"]
+    } else {
+        &[]
+    };
+
+    let Some(libs) = version_meta.get("libraries").and_then(Value::as_array) else {
+        return items;
+    };
+
+    for lib in libs {
+        if !library_allowed_for_os(lib, os_name, arch) {
+            continue;
+        }
+        let Some(downloads) = lib.get("downloads").and_then(Value::as_object) else {
+            continue;
+        };
+        if let Some(art) = downloads.get("artifact").and_then(Value::as_object) {
+            push_lib_entry(art, &libs_root, &mut seen, &mut items);
+        }
+        if let Some(classifiers) = downloads.get("classifiers").and_then(Value::as_object) {
+            for &cls in classifier_keys {
+                if let Some(nat) = classifiers.get(cls).and_then(Value::as_object) {
+                    push_lib_entry(nat, &libs_root, &mut seen, &mut items);
+                }
+            }
+        }
+    }
+    items
+}
+
+fn push_lib_entry(
+    obj: &serde_json::Map<String, Value>,
+    libs_root: &Path,
+    seen: &mut HashSet<String>,
+    items: &mut Vec<DownloadItem>,
+) {
+    let Some(url) = obj.get("url").and_then(Value::as_str) else {
+        return;
+    };
+    let Some(rel) = obj.get("path").and_then(Value::as_str) else {
+        return;
+    };
+    let dest = libs_root.join(rel);
+    let key = dest.to_string_lossy().to_ascii_lowercase();
+    if seen.insert(key) {
+        items.push(DownloadItem {
+            url: url.to_owned(),
+            dest,
+            sha1: obj
+                .get("sha1")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase(),
+            size: obj.get("size").and_then(Value::as_u64),
+        });
+    }
+}
+
+pub fn collect_asset_downloads(asset_index: &Value, out_dir: &Path) -> Vec<DownloadItem> {
+    let objects_root = out_dir.join("assets").join("objects");
+    let mut items = Vec::new();
+    let mut seen = HashSet::new();
+    let Some(objects) = asset_index.get("objects").and_then(Value::as_object) else {
+        return items;
+    };
+
+    for obj in objects.values() {
+        let Some(hash) = obj.get("hash").and_then(Value::as_str) else {
+            continue;
+        };
+        let sha = hash.to_ascii_lowercase();
+        if sha.len() < 2 || !seen.insert(sha.clone()) {
+            continue;
+        }
+        let prefix = &sha[..2];
+        items.push(DownloadItem {
+            url: format!("{RESOURCES_BASE_URL}/{prefix}/{sha}"),
+            dest: objects_root.join(prefix).join(&sha),
+            sha1: sha,
+            size: obj.get("size").and_then(Value::as_u64),
+        });
+    }
+    items
+}
+
+fn run_batch(
+    items: &[DownloadItem],
+    label: &str,
+    jobs: usize,
+    cancel: &AtomicBool,
+    on_progress: &(dyn Fn(&str, usize, usize) + Sync),
+    on_log: &(dyn Fn(&str) + Sync),
+) -> Result<(), String> {
+    if items.is_empty() {
+        return Ok(());
+    }
+
+    let mut pending = Vec::new();
+    let mut skipped = 0usize;
+    for item in items {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Cancelled".to_owned());
+        }
+        if is_file_verified(&item.dest, &item.sha1, item.size) {
+            skipped += 1;
+        } else {
+            pending.push(item.clone());
+        }
+    }
+
+    let total = items.len();
+    on_progress(&format!("{label}: {skipped}/{total}"), skipped, total);
+    if pending.is_empty() {
+        on_log(&format!("[OK] {label}: all {total} files already verified."));
+        return Ok(());
+    }
+    on_log(&format!(
+        "Downloading {} {label} file(s) ({skipped} cached)...",
+        pending.len()
+    ));
+
+    let next_idx = AtomicUsize::new(0);
+    let completed = AtomicUsize::new(skipped);
+    let downloaded = AtomicUsize::new(0);
+    let errors: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let worker_count = jobs.clamp(1, 24).min(pending.len());
+
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            scope.spawn(|| {
+                let agent = http_agent();
+                loop {
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = pending.get(idx) else {
+                        break;
+                    };
+                    match download_verified_file(&agent, item, cancel) {
+                        Ok(true) => {
+                            downloaded.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Ok(false) => {}
+                        Err(err) if err == "Cancelled" => break,
+                        Err(err) => {
+                            if let Ok(mut guard) = errors.lock() {
+                                guard.push(err);
+                            }
+                        }
+                    }
+                    let done = completed.fetch_add(1, Ordering::Relaxed) + 1;
+                    on_progress(&format!("{label}: {done}/{total}"), done, total);
+                }
+            });
+        }
+    });
+
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Cancelled".to_owned());
+    }
+    let errs = errors.into_inner().unwrap_or_default();
+    if !errs.is_empty() {
+        let preview = errs.iter().take(5).cloned().collect::<Vec<_>>().join("\n  ");
+        return Err(format!("{} {label} download(s) failed:\n  {preview}", errs.len()));
+    }
+
+    on_log(&format!(
+        "[OK] {label}: downloaded {}, cached {skipped}.",
+        downloaded.load(Ordering::Relaxed)
+    ));
+    Ok(())
+}
+
+/// Downloads a complete official vanilla Minecraft version directly from Mojang's official endpoints.
+pub fn download_minecraft_version(
+    version_id: &str,
+    out_dir: &Path,
+    manifest: Option<&VersionManifest>,
+    opts: DownloadOptions,
+    cancel: &AtomicBool,
+    on_progress: &(dyn Fn(&str, usize, usize) + Sync),
+    on_log: &(dyn Fn(&str) + Sync),
+) -> Result<DownloadedVersion, String> {
+    fs::create_dir_all(out_dir).map_err(|e| format!("mkdir {}: {e}", out_dir.display()))?;
+    let owned_manifest;
+    let manifest_ref = match manifest {
+        Some(m) => m,
+        None => {
+            on_log(&format!("Fetching Mojang manifest ({MANIFEST_URL})..."));
+            owned_manifest = fetch_manifest()?;
+            &owned_manifest
+        }
+    };
+
+    let entry = manifest_ref
+        .versions
+        .iter()
+        .find(|v| v.id == version_id)
+        .ok_or_else(|| format!("Minecraft version '{version_id}' not found in Mojang manifest."))?;
+
+    let agent = http_agent();
+    let version_dir = out_dir.join("versions").join(version_id);
+    let version_json = version_dir.join(format!("{version_id}.json"));
+
+    on_progress(&format!("Fetching {version_id}.json"), 0, 1);
+    download_verified_file(
+        &agent,
+        &DownloadItem {
+            url: entry.url.clone(),
+            dest: version_json.clone(),
+            sha1: entry.sha1.clone(),
+            size: None,
+        },
+        cancel,
+    )?;
+    let meta_bytes =
+        fs::read(&version_json).map_err(|e| format!("read {}: {e}", version_json.display()))?;
+    let meta: Value =
+        serde_json::from_slice(&meta_bytes).map_err(|e| format!("parse {version_id}.json: {e}"))?;
+    on_log(&format!("[OK] Version JSON ready: {}", version_json.display()));
+
+    // Client JAR
+    let client_obj = meta
+        .pointer("/downloads/client")
+        .and_then(Value::as_object)
+        .ok_or_else(|| format!("Version {version_id} has no downloads.client entry."))?;
+    let client_jar = version_dir.join(format!("{version_id}.jar"));
+    on_progress(&format!("Downloading {version_id}.jar"), 0, 1);
+    let dl_c = download_verified_file(
+        &agent,
+        &DownloadItem {
+            url: client_obj["url"]
+                .as_str()
+                .ok_or("missing client url")?
+                .to_owned(),
+            dest: client_jar.clone(),
+            sha1: client_obj
+                .get("sha1")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+            size: client_obj.get("size").and_then(Value::as_u64),
+        },
+        cancel,
+    )?;
+    on_log(&format!(
+        "[OK] Client JAR {}: {}",
+        if dl_c { "downloaded" } else { "verified" },
+        client_jar.display()
+    ));
+
+    // Optional Server JAR (used by horizon-prepare)
+    let mut server_jar = None;
+    if opts.include_server {
+        if let Some(server_obj) = meta.pointer("/downloads/server").and_then(Value::as_object)
+            && let Some(url) = server_obj.get("url").and_then(Value::as_str)
+        {
+            let path = version_dir.join("server.jar");
+            on_progress(&format!("Downloading {version_id} server.jar"), 0, 1);
+            let dl_s = download_verified_file(
+                &agent,
+                &DownloadItem {
+                    url: url.to_owned(),
+                    dest: path.clone(),
+                    sha1: server_obj
+                        .get("sha1")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned(),
+                    size: server_obj.get("size").and_then(Value::as_u64),
+                },
+                cancel,
+            )?;
+            on_log(&format!(
+                "[OK] Server JAR {}: {}",
+                if dl_s { "downloaded" } else { "verified" },
+                path.display()
+            ));
+            server_jar = Some(path);
+        } else {
+            on_log(&format!("[INFO] Version {version_id} has no server.jar."));
+        }
+    }
+
+    // OS-filtered Windows x64 libraries
+    let libs = collect_library_downloads(&meta, out_dir, "windows", "x64");
+    run_batch(&libs, "Libraries", opts.jobs, cancel, on_progress, on_log)?;
+
+    // Asset index & objects
+    if opts.include_assets {
+        let idx_obj = meta
+            .get("assetIndex")
+            .and_then(Value::as_object)
+            .ok_or_else(|| format!("Version {version_id} has no assetIndex."))?;
+        let idx_id = idx_obj["id"].as_str().ok_or("missing assetIndex.id")?;
+        let idx_url = idx_obj["url"].as_str().ok_or("missing assetIndex.url")?;
+        let idx_path = out_dir
+            .join("assets")
+            .join("indexes")
+            .join(format!("{idx_id}.json"));
+        download_verified_file(
+            &agent,
+            &DownloadItem {
+                url: idx_url.to_owned(),
+                dest: idx_path.clone(),
+                sha1: idx_obj
+                    .get("sha1")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                size: idx_obj.get("size").and_then(Value::as_u64),
+            },
+            cancel,
+        )?;
+        let idx_bytes =
+            fs::read(&idx_path).map_err(|e| format!("read {}: {e}", idx_path.display()))?;
+        let idx_val: Value = serde_json::from_slice(&idx_bytes)
+            .map_err(|e| format!("parse asset index: {e}"))?;
+        let assets = collect_asset_downloads(&idx_val, out_dir);
+        run_batch(&assets, "Assets", opts.jobs, cancel, on_progress, on_log)?;
+    }
+
+    on_log(&format!(
+        "[DONE] Official vanilla Minecraft {version_id} ready in {}",
+        out_dir.display()
+    ));
+    let _ = HashMap::<String, String>::new();
+    Ok(DownloadedVersion {
+        version_json,
+        client_jar,
+        server_jar,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn library_rules_filter_windows_x64_correctly() {
+        assert!(library_allowed_for_os(&json!({"name": "plain"}), "windows", "x64"));
+        assert!(library_allowed_for_os(
+            &json!({"rules": [{"action": "allow", "os": {"name": "windows"}}]}),
+            "windows",
+            "x64"
+        ));
+        assert!(!library_allowed_for_os(
+            &json!({"rules": [{"action": "allow", "os": {"name": "osx"}}]}),
+            "windows",
+            "x64"
+        ));
+        assert!(!library_allowed_for_os(
+            &json!({"rules": [{"action": "allow"}, {"action": "disallow", "os": {"name": "windows"}}]}),
+            "windows",
+            "x64"
+        ));
+        assert!(!library_allowed_for_os(
+            &json!({"rules": [{"action": "allow", "features": {"is_demo_user": true}}]}),
+            "windows",
+            "x64"
+        ));
+    }
+
+    #[test]
+    fn collect_libraries_and_assets_deduplicates_and_formats_urls() {
+        let root = PathBuf::from("C:/tmp/mc");
+        let meta = json!({
+            "libraries": [
+                {
+                    "downloads": {
+                        "artifact": {
+                            "path": "org/example/a.jar",
+                            "url": "https://libraries.minecraft.net/org/example/a.jar",
+                            "sha1": "ABCDEF01",
+                            "size": 123
+                        },
+                        "classifiers": {
+                            "natives-windows": {
+                                "path": "org/example/a-win.jar",
+                                "url": "https://libraries.minecraft.net/org/example/a-win.jar",
+                                "sha1": "12345678",
+                                "size": 456
+                            }
+                        }
+                    }
+                },
+                {
+                    "rules": [{"action": "allow", "os": {"name": "linux"}}],
+                    "downloads": {
+                        "artifact": {
+                            "path": "org/example/linux.jar",
+                            "url": "https://libraries.minecraft.net/org/example/linux.jar",
+                            "sha1": "9999",
+                            "size": 10
+                        }
+                    }
+                }
+            ]
+        });
+        let libs = collect_library_downloads(&meta, &root, "windows", "x64");
+        assert_eq!(libs.len(), 2);
+        assert_eq!(libs[0].sha1, "abcdef01");
+
+        let index = json!({
+            "objects": {
+                "icons/a.png": {"hash": "ab1234567890", "size": 42},
+                "icons/dup.png": {"hash": "AB1234567890", "size": 42}
+            }
+        });
+        let assets = collect_asset_downloads(&index, &root);
+        assert_eq!(assets.len(), 1);
+        assert_eq!(assets[0].url, format!("{RESOURCES_BASE_URL}/ab/ab1234567890"));
+        assert_eq!(assets[0].dest, root.join("assets").join("objects").join("ab").join("ab1234567890"));
+    }
+
+    #[test]
+    fn sha1_file_verification_detects_mismatches() {
+        let dir = std::env::temp_dir().join(format!("horizon_offline_sha1_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let file = dir.join("sample.bin");
+        fs::write(&file, b"horizon-offline").unwrap();
+        let digest = sha1_hex(&file).unwrap();
+        assert!(is_file_verified(&file, &digest, Some(15)));
+        assert!(!is_file_verified(&file, "0000000000000000000000000000000000000000", Some(15)));
+        assert!(!is_file_verified(&file, &digest, Some(16)));
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
