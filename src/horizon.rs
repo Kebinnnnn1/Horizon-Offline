@@ -394,12 +394,18 @@ pub fn save_settings(settings: &LauncherSettings) -> Result<(), String> {
     fs::write(&path, format!("{body}\n")).map_err(|e| format!("write {}: {e}", path.display()))
 }
 
+/// Returns true only when `horizon-prepare` has actually completed and written
+/// `horizon-resources.json` (an empty folder from an aborted run does NOT count).
+pub fn has_prepared_resources(dir: &Path) -> bool {
+    dir.join("horizon-resources.json").is_file()
+}
+
 fn resolve_build_resources(build_root: &Path, versions_parent: Option<&Path>) -> Option<PathBuf> {
     let direct = build_root
         .join(".local")
         .join("horizon-client")
         .join(PINNED_MC_VERSION);
-    if direct.is_dir() {
+    if has_prepared_resources(&direct) {
         return Some(direct);
     }
     let native_meta = build_root.join("native-mods.json");
@@ -412,12 +418,12 @@ fn resolve_build_resources(build_root: &Path, versions_parent: Option<&Path>) ->
             .join(".local")
             .join("horizon-client")
             .join(PINNED_MC_VERSION);
-        if base_res.is_dir() {
+        if has_prepared_resources(&base_res) {
             return Some(base_res);
         }
     }
     let fallback = default_resources_dir(PINNED_MC_VERSION);
-    fallback.is_dir().then_some(fallback)
+    has_prepared_resources(&fallback).then_some(fallback)
 }
 
 fn inspect_build_folder(
@@ -809,16 +815,19 @@ pub fn launch_horizon_client(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_horizon_prepare(
     build: &HorizonBuild,
     minecraft_dir: &Path,
     output_dir: &Path,
     server_jar: Option<&Path>,
     java_home: Option<&Path>,
+    java_runtime_url: &str,
     jobs: usize,
     cancel: &std::sync::atomic::AtomicBool,
+    on_progress: &(dyn Fn(&str, f32) + Sync),
     on_log: &(dyn Fn(&str) + Sync),
-) -> Result<(), String> {
+) -> Result<Option<PathBuf>, String> {
     let prep = build
         .prepare_exe
         .as_ref()
@@ -826,46 +835,87 @@ pub fn run_horizon_prepare(
         .ok_or_else(|| "horizon-prepare.exe was not found next to the selected Horizon build.".to_owned())?;
     fs::create_dir_all(output_dir).map_err(|e| format!("mkdir {}: {e}", output_dir.display()))?;
 
-    // If Mojang republished a newer version JSON (not listed in research-lock.json yet),
-    // automatically fetch Horizon's exact pinned Mojang version JSON & matching asset index
-    // so `horizon-prepare` succeeds without any manual steps.
+    // Always verify (and self-heal if anything is missing or mismatched) every file required by
+    // Horizon's `research-lock.json`: pinned `<ver>.json`, `client.jar`, `server.jar`, all Windows
+    // x64 libraries (e.g. `lwjgl-freetype-3.4.3.jar`), and all assets. Already-verified files are
+    // skipped with zero network calls so offline machines remain 100% offline.
+    let mut effective_server_jar = server_jar
+        .filter(|p| p.is_file())
+        .map(Path::to_path_buf);
     if let Some(pin) = read_research_lock_pin(&build.root) {
-        let local_json = minecraft_dir
-            .join("versions")
+        on_progress(&format!("Verifying pinned Mojang {} files...", pin.version), 0.05);
+        let mojang_progress = |stage: &str, done: usize, total: usize| {
+            let sub = if total > 0 {
+                done as f32 / total as f32
+            } else {
+                0.0
+            };
+            on_progress(&format!("Verifying Mojang {} — {stage}", pin.version), 0.05 + sub * 0.50);
+        };
+        let verified = crate::mojang::ensure_pinned_vanilla_files(
+            &pin.version,
+            &pin.manifest_sha1,
+            &pin.accepted_manifest_sha1,
+            minecraft_dir,
+            jobs,
+            cancel,
+            &mojang_progress,
+            on_log,
+        )?;
+        if let Some(sjar) = verified.server_jar
+            && sjar.is_file()
+        {
+            effective_server_jar = Some(sjar);
+        }
+        // Keep `.local/minecraft/<ver>/manifest.json` aligned with the verified pinned manifest.
+        let cached_manifest = build
+            .root
+            .join(".local")
+            .join("minecraft")
             .join(&pin.version)
-            .join(format!("{}.json", pin.version));
-        let accepted = crate::mojang::sha1_hex(&local_json)
-            .map(|sha| pin.accepted_manifest_sha1.iter().any(|a| a == &sha))
-            .unwrap_or(false);
-        if !accepted {
-            on_log(&format!(
-                "[INFO] {} does not match Horizon's pinned manifest SHA-1; fetching Mojang's pinned {}...",
-                local_json.display(),
-                pin.manifest_sha1
-            ));
-            let pinned_json = crate::mojang::sync_pinned_version_manifest(
-                &pin.version,
-                &pin.manifest_sha1,
-                minecraft_dir,
-                jobs,
-                cancel,
-                on_log,
-            )?;
-            // Also place the pinned manifest directly in Horizon's `.local/minecraft/<ver>/manifest.json`
-            // if a stale copy existed there.
-            let cached_manifest = build
-                .root
-                .join(".local")
-                .join("minecraft")
-                .join(&pin.version)
-                .join("manifest.json");
+            .join("manifest.json");
+        let cached_matches = crate::mojang::sha1_hex(&cached_manifest)
+            .ok()
+            .zip(crate::mojang::sha1_hex(&verified.version_json).ok())
+            .is_some_and(|(a, b)| a == b);
+        if !cached_matches {
             if let Some(parent) = cached_manifest.parent() {
                 let _ = fs::create_dir_all(parent);
             }
-            let _ = fs::copy(&pinned_json, &cached_manifest);
+            let _ = fs::copy(&verified.version_json, &cached_manifest);
         }
     }
 
+    // Auto-install Mojang's official Java 25 runtime if none is detected on this PC.
+    let mut downloaded_java_home = None;
+    let effective_java_home: Option<PathBuf> = if let Some(jh) = java_home.filter(|p| has_java_exe(p)) {
+        Some(jh.to_path_buf())
+    } else {
+        on_log("[INFO] Java 25 runtime not found locally; downloading official Mojang java-runtime-epsilon...");
+        on_progress("Downloading official Java 25 runtime...", 0.56);
+        let java_progress = |stage: &str, done: usize, total: usize| {
+            let sub = if total > 0 {
+                done as f32 / total as f32
+            } else {
+                0.0
+            };
+            on_progress(&format!("Java 25 — {stage}"), 0.56 + sub * 0.14);
+        };
+        let dest = default_java_runtime_dir();
+        let installed = crate::mojang::download_java_runtime(
+            java_runtime_url,
+            crate::mojang::DEFAULT_JAVA_COMPONENT,
+            &dest,
+            jobs,
+            cancel,
+            &java_progress,
+            on_log,
+        )?;
+        downloaded_java_home = Some(installed.clone());
+        Some(installed)
+    };
+
+    on_progress("Running horizon-prepare (exporting vanilla data & assets)...", 0.72);
     let mut cmd = Command::new(prep);
     cmd.arg("--prepare")
         .arg("--root")
@@ -874,12 +924,12 @@ pub fn run_horizon_prepare(
         .arg(minecraft_dir)
         .arg("--output")
         .arg(output_dir);
-    if let Some(sjar) = server_jar
+    if let Some(sjar) = effective_server_jar.as_deref()
         && sjar.is_file()
     {
         cmd.arg("--server-jar").arg(sjar);
     }
-    if let Some(jh) = java_home
+    if let Some(jh) = effective_java_home.as_deref()
         && has_java_exe(jh)
     {
         cmd.arg("--java-home").arg(jh);
@@ -923,7 +973,13 @@ pub fn run_horizon_prepare(
     if !status.success() {
         return Err(format!("horizon-prepare exited with status {status}"));
     }
-    Ok(())
+    if !has_prepared_resources(output_dir) {
+        return Err(format!(
+            "horizon-prepare finished, but {} was not written.",
+            output_dir.join("horizon-resources.json").display()
+        ));
+    }
+    Ok(downloaded_java_home)
 }
 
 #[cfg(test)]
@@ -1007,5 +1063,16 @@ mod tests {
         if cfg!(windows) {
             assert_eq!(p, PathBuf::from(r"C:\Users\Test\horizon-game"));
         }
+    }
+
+    #[test]
+    fn has_prepared_resources_requires_manifest_marker() {
+        let dir = std::env::temp_dir().join(format!("horizon_offline_res_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert!(!has_prepared_resources(&dir));
+        fs::write(dir.join("horizon-resources.json"), b"{}").unwrap();
+        assert!(has_prepared_resources(&dir));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

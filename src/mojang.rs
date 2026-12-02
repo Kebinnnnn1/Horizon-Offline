@@ -273,6 +273,36 @@ pub fn library_allowed_for_os(library: &Value, os_name: &str, arch: &str) -> boo
     allowed
 }
 
+fn classifier_ends_with(classifier: &str, suffixes: &[&str]) -> bool {
+    suffixes.iter().any(|suffix| {
+        classifier == *suffix
+            || classifier
+                .strip_suffix(suffix)
+                .is_some_and(|rest| rest.ends_with('-'))
+    })
+}
+
+/// Mirrors `horizon-prepare`'s `native_library_matches`: Mojang's modern manifests attach
+/// `os.name == "windows"` to both x64 and ARM64 native jars without an `os.arch` rule, so we
+/// filter by classifier suffix to download the exact native jars for the target architecture.
+pub fn native_library_matches_arch(library: &Value, arch: &str) -> bool {
+    let arch_l = arch.to_ascii_lowercase();
+    let is_arm = matches!(arch_l.as_str(), "arm64" | "aarch64");
+    let name = library.get("name").and_then(Value::as_str).unwrap_or("");
+    let classifier = match name.split(':').collect::<Vec<_>>().as_slice() {
+        [_, artifact, _] if artifact.contains("-natives-") => *artifact,
+        [_, _, _, cls, ..] => *cls,
+        _ => "",
+    };
+    if classifier_ends_with(classifier, &["arm64", "aarch64", "aarch_64"]) {
+        return is_arm;
+    }
+    if classifier_ends_with(classifier, &["x86_64", "x64"]) {
+        return !is_arm;
+    }
+    true
+}
+
 pub fn collect_library_downloads(
     version_meta: &Value,
     out_dir: &Path,
@@ -293,7 +323,7 @@ pub fn collect_library_downloads(
     };
 
     for lib in libs {
-        if !library_allowed_for_os(lib, os_name, arch) {
+        if !library_allowed_for_os(lib, os_name, arch) || !native_library_matches_arch(lib, arch) {
             continue;
         }
         let Some(downloads) = lib.get("downloads").and_then(Value::as_object) else {
@@ -462,40 +492,120 @@ pub fn pinned_version_json_url(version_id: &str, manifest_sha1: &str) -> String 
     format!("https://piston-meta.mojang.com/v1/packages/{manifest_sha1}/{version_id}.json")
 }
 
-/// Ensures `out_dir/versions/<version_id>/<version_id>.json`, its pinned `assetIndex`, and any
-/// missing asset objects match `manifest_sha1` from Horizon's `research-lock.json`.
-pub fn sync_pinned_version_manifest(
+/// Ensures every official Mojang file required by `horizon-prepare` for Horizon's pinned release
+/// is present and SHA-1 verified under `out_dir`:
+/// 1. Pinned `<version_id>.json` (kept as-is if its SHA-1 is already in `accepted_manifest_sha1`)
+/// 2. `versions/<version_id>/<version_id>.jar` (`downloads.client`)
+/// 3. `versions/<version_id>/server.jar` (`downloads.server`)
+/// 4. All Windows x64 client libraries & natives listed by that manifest (e.g. `lwjgl-freetype-3.4.3.jar`)
+/// 5. Matching `assets/indexes/<id>.json` and all asset objects
+///
+/// Any file already verified on disk is skipped with zero HTTP requests, so this stays 100%
+/// offline-friendly once downloaded while self-healing any missing or republished files.
+#[allow(clippy::too_many_arguments)]
+pub fn ensure_pinned_vanilla_files(
     version_id: &str,
     manifest_sha1: &str,
+    accepted_manifest_sha1: &[String],
     out_dir: &Path,
     jobs: usize,
     cancel: &AtomicBool,
+    on_progress: &(dyn Fn(&str, usize, usize) + Sync),
     on_log: &(dyn Fn(&str) + Sync),
-) -> Result<PathBuf, String> {
+) -> Result<DownloadedVersion, String> {
+    fs::create_dir_all(out_dir).map_err(|e| format!("mkdir {}: {e}", out_dir.display()))?;
     let agent = http_agent();
     let version_dir = out_dir.join("versions").join(version_id);
     let version_json = version_dir.join(format!("{version_id}.json"));
-    let url = pinned_version_json_url(version_id, manifest_sha1);
 
-    on_log(&format!(
-        "Syncing Horizon-pinned Mojang {version_id}.json ({manifest_sha1})..."
-    ));
-    download_verified_file(
-        &agent,
-        &DownloadItem {
-            url,
-            dest: version_json.clone(),
-            sha1: manifest_sha1.to_owned(),
-            size: None,
-        },
-        cancel,
-    )?;
+    let local_accepted = sha1_hex(&version_json)
+        .map(|sha| accepted_manifest_sha1.iter().any(|a| a.eq_ignore_ascii_case(&sha)))
+        .unwrap_or(false);
+    if !local_accepted {
+        let url = pinned_version_json_url(version_id, manifest_sha1);
+        on_log(&format!(
+            "[INFO] {} does not match Horizon's pinned manifest SHA-1; syncing Mojang's pinned {manifest_sha1}...",
+            version_json.display()
+        ));
+        on_progress(&format!("Syncing pinned {version_id}.json"), 0, 1);
+        download_verified_file(
+            &agent,
+            &DownloadItem {
+                url,
+                dest: version_json.clone(),
+                sha1: manifest_sha1.to_owned(),
+                size: None,
+            },
+            cancel,
+        )?;
+        on_log(&format!("[OK] Pinned {version_id}.json ready: {}", version_json.display()));
+    }
 
     let meta_bytes =
         fs::read(&version_json).map_err(|e| format!("read {}: {e}", version_json.display()))?;
     let meta: Value =
         serde_json::from_slice(&meta_bytes).map_err(|e| format!("parse {version_id}.json: {e}"))?;
 
+    // Client JAR
+    let client_obj = meta
+        .pointer("/downloads/client")
+        .and_then(Value::as_object)
+        .ok_or_else(|| format!("Version {version_id} has no downloads.client entry."))?;
+    let client_jar = version_dir.join(format!("{version_id}.jar"));
+    on_progress(&format!("Verifying {version_id}.jar"), 0, 1);
+    let dl_c = download_verified_file(
+        &agent,
+        &DownloadItem {
+            url: client_obj["url"]
+                .as_str()
+                .ok_or("missing client url")?
+                .to_owned(),
+            dest: client_jar.clone(),
+            sha1: client_obj
+                .get("sha1")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+            size: client_obj.get("size").and_then(Value::as_u64),
+        },
+        cancel,
+    )?;
+    if dl_c {
+        on_log(&format!("[OK] Client JAR downloaded: {}", client_jar.display()));
+    }
+
+    // Server JAR (required by horizon-prepare)
+    let mut server_jar = None;
+    if let Some(server_obj) = meta.pointer("/downloads/server").and_then(Value::as_object)
+        && let Some(url) = server_obj.get("url").and_then(Value::as_str)
+    {
+        let path = version_dir.join("server.jar");
+        on_progress(&format!("Verifying {version_id} server.jar"), 0, 1);
+        let dl_s = download_verified_file(
+            &agent,
+            &DownloadItem {
+                url: url.to_owned(),
+                dest: path.clone(),
+                sha1: server_obj
+                    .get("sha1")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                size: server_obj.get("size").and_then(Value::as_u64),
+            },
+            cancel,
+        )?;
+        if dl_s {
+            on_log(&format!("[OK] Server JAR downloaded: {}", path.display()));
+        }
+        server_jar = Some(path);
+    }
+
+    // All required Windows x64 libraries (fixes e.g. lwjgl-freetype-3.4.3 vs 3.4.3-mojang-2.15.0)
+    let libs = collect_library_downloads(&meta, out_dir, "windows", "x64");
+    run_batch(&libs, "Libraries", jobs, cancel, on_progress, on_log)?;
+
+    // Matching asset index & objects
     if let Some(idx_obj) = meta.get("assetIndex").and_then(Value::as_object)
         && let (Some(idx_id), Some(idx_url)) = (
             idx_obj.get("id").and_then(Value::as_str),
@@ -526,19 +636,19 @@ pub fn sync_pinned_version_manifest(
                 "[OK] Synced matching asset index {idx_id}.json for pinned {version_id}."
             ));
         }
-        // Only fetch any missing delta asset objects if the user already has assets/objects.
-        if out_dir.join("assets").join("objects").is_dir() {
-            let idx_bytes =
-                fs::read(&idx_path).map_err(|e| format!("read {}: {e}", idx_path.display()))?;
-            let idx_val: Value = serde_json::from_slice(&idx_bytes)
-                .map_err(|e| format!("parse asset index: {e}"))?;
-            let assets = collect_asset_downloads(&idx_val, out_dir);
-            let noop = |_: &str, _: usize, _: usize| {};
-            run_batch(&assets, "Delta assets", jobs, cancel, &noop, on_log)?;
-        }
+        let idx_bytes =
+            fs::read(&idx_path).map_err(|e| format!("read {}: {e}", idx_path.display()))?;
+        let idx_val: Value = serde_json::from_slice(&idx_bytes)
+            .map_err(|e| format!("parse asset index: {e}"))?;
+        let assets = collect_asset_downloads(&idx_val, out_dir);
+        run_batch(&assets, "Assets", jobs, cancel, on_progress, on_log)?;
     }
 
-    Ok(version_json)
+    Ok(DownloadedVersion {
+        version_json,
+        client_jar,
+        server_jar,
+    })
 }
 
 /// Downloads a complete official vanilla Minecraft version directly from Mojang's official endpoints.
@@ -987,6 +1097,67 @@ mod tests {
         assert_eq!(assets.len(), 1);
         assert_eq!(assets[0].url, format!("{RESOURCES_BASE_URL}/ab/ab1234567890"));
         assert_eq!(assets[0].dest, root.join("assets").join("objects").join("ab").join("ab1234567890"));
+    }
+
+    #[test]
+    fn collect_libraries_includes_freetype_and_filters_arm64_natives_on_x64() {
+        let root = PathBuf::from("C:/tmp/mc");
+        let meta = json!({
+            "libraries": [
+                {
+                    "name": "org.lwjgl:lwjgl-freetype:3.4.3",
+                    "downloads": {
+                        "artifact": {
+                            "path": "org/lwjgl/lwjgl-freetype/3.4.3/lwjgl-freetype-3.4.3.jar",
+                            "url": "https://libraries.minecraft.net/org/lwjgl/lwjgl-freetype/3.4.3/lwjgl-freetype-3.4.3.jar",
+                            "sha1": "d2b12961d44f92860fb1ab501f9c69b7a2975236",
+                            "size": 468438
+                        }
+                    }
+                },
+                {
+                    "name": "org.lwjgl:lwjgl-freetype:3.4.3:natives-windows",
+                    "rules": [{"action": "allow", "os": {"name": "windows"}}],
+                    "downloads": {
+                        "artifact": {
+                            "path": "org/lwjgl/lwjgl-freetype/3.4.3/lwjgl-freetype-3.4.3-natives-windows.jar",
+                            "url": "https://libraries.minecraft.net/org/lwjgl/lwjgl-freetype/3.4.3/lwjgl-freetype-3.4.3-natives-windows.jar",
+                            "sha1": "0c01f319d5eeebaa143feb143cc746687c88075a",
+                            "size": 1152710
+                        }
+                    }
+                },
+                {
+                    "name": "org.lwjgl:lwjgl-freetype:3.4.3:natives-windows-arm64",
+                    "rules": [{"action": "allow", "os": {"name": "windows"}}],
+                    "downloads": {
+                        "artifact": {
+                            "path": "org/lwjgl/lwjgl-freetype/3.4.3/lwjgl-freetype-3.4.3-natives-windows-arm64.jar",
+                            "url": "https://libraries.minecraft.net/org/lwjgl/lwjgl-freetype/3.4.3/lwjgl-freetype-3.4.3-natives-windows-arm64.jar",
+                            "sha1": "c611e83aea59f960d621c79c78de06745bc95a9e",
+                            "size": 1010096
+                        }
+                    }
+                },
+                {
+                    "name": "org.lwjgl:lwjgl-freetype:3.4.3:natives-linux",
+                    "rules": [{"action": "allow", "os": {"name": "linux"}}],
+                    "downloads": {
+                        "artifact": {
+                            "path": "org/lwjgl/lwjgl-freetype/3.4.3/lwjgl-freetype-3.4.3-natives-linux.jar",
+                            "url": "https://libraries.minecraft.net/org/lwjgl/lwjgl-freetype/3.4.3/lwjgl-freetype-3.4.3-natives-linux.jar",
+                            "sha1": "38f27c9a0fbe000bfb38b295c32944d699e246e9",
+                            "size": 1385284
+                        }
+                    }
+                }
+            ]
+        });
+        let libs = collect_library_downloads(&meta, &root, "windows", "x64");
+        assert_eq!(libs.len(), 2);
+        assert!(libs.iter().any(|i| i.dest.ends_with("lwjgl-freetype-3.4.3.jar")));
+        assert!(libs.iter().any(|i| i.dest.ends_with("lwjgl-freetype-3.4.3-natives-windows.jar")));
+        assert!(!libs.iter().any(|i| i.dest.to_string_lossy().contains("arm64")));
     }
 
     #[test]

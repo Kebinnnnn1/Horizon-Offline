@@ -12,9 +12,9 @@ use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
 use horizon::{
     HorizonBuild, LauncherSettings, ModInfo, PINNED_MC_VERSION, closest_existing_dir,
     default_engine_dir, default_java_runtime_dir, default_resources_dir, detect_java_home,
-    discover_horizon_builds, download_horizon_engine, exe_dir, launch_horizon_client,
-    load_settings, open_folder_in_explorer, read_research_lock_pin, run_horizon_prepare,
-    save_settings, scan_installed_mods, set_mod_enabled,
+    discover_horizon_builds, download_horizon_engine, exe_dir, has_prepared_resources,
+    launch_horizon_client, load_settings, open_folder_in_explorer, read_research_lock_pin,
+    run_horizon_prepare, save_settings, scan_installed_mods, set_mod_enabled,
 };
 use mojang::{
     DEFAULT_JAVA_COMPONENT, DownloadOptions, VersionManifest, download_java_runtime,
@@ -147,13 +147,13 @@ impl HorizonOfflineApp {
     fn effective_resources_dir(&self) -> Option<PathBuf> {
         if !self.settings.resources_dir.trim().is_empty() {
             let p = PathBuf::from(self.settings.resources_dir.trim());
-            if p.is_dir() {
+            if has_prepared_resources(&p) {
                 return Some(p);
             }
         }
         if let Some(b) = self.current_build()
             && let Some(r) = &b.resources_dir
-            && r.is_dir()
+            && has_prepared_resources(r)
         {
             return Some(r.clone());
         }
@@ -163,7 +163,7 @@ impl HorizonOfflineApp {
             self.settings.mc_version.trim()
         };
         let def = default_resources_dir(ver);
-        def.is_dir().then_some(def)
+        has_prepared_resources(&def).then_some(def)
     }
 
     fn save_current_settings(&self) {
@@ -414,14 +414,6 @@ impl HorizonOfflineApp {
             self.settings.mc_version.trim().to_owned()
         };
         let mc_dir = PathBuf::from(&self.settings.minecraft_dir);
-        if !mc_dir.join("versions").join(&ver).join(format!("{ver}.jar")).is_file() {
-            Self::set_status(
-                &self.shared,
-                format!("Vanilla Minecraft {ver} not found. Click 'Download Vanilla Files' first."),
-                Some(0.0),
-            );
-            return;
-        }
         let out_dir = if self.settings.resources_dir.trim().is_empty() {
             default_resources_dir(&ver)
         } else {
@@ -434,15 +426,20 @@ impl HorizonOfflineApp {
         self.show_logs = true;
         if let Ok(mut g) = self.shared.lock() {
             g.busy = true;
-            g.progress = 0.15;
-            g.status = "Preparing Horizon resources with horizon-prepare...".to_owned();
+            g.progress = 0.02;
+            g.status = "Verifying vanilla files, Java 25, and preparing Horizon resources...".to_owned();
         }
 
         let shared = Arc::clone(&self.shared);
         let cancel = Arc::clone(&self.cancel);
         let java_home = detect_java_home(&self.settings.java_home);
+        let java_runtime_url = self.settings.java_runtime_url.clone();
         let jobs = self.settings.download_jobs.clamp(1, 24);
         thread::spawn(move || {
+            let on_progress = |msg: &str, frac: f32| {
+                Self::set_status(&shared, msg.to_owned(), Some(frac));
+                ctx.request_repaint();
+            };
             let on_log = |line: &str| {
                 Self::push_log(&shared, line.to_owned());
                 ctx.request_repaint();
@@ -453,18 +450,27 @@ impl HorizonOfflineApp {
                 &out_dir,
                 server_jar.is_file().then_some(server_jar.as_path()),
                 java_home.as_deref(),
+                &java_runtime_url,
                 jobs,
                 &cancel,
+                &on_progress,
                 &on_log,
             );
             if let Ok(mut g) = shared.lock() {
                 g.busy = false;
                 g.needs_refresh = true;
                 match res {
-                    Ok(()) => {
+                    Ok(downloaded_java) => {
+                        if let Some(jh) = downloaded_java {
+                            g.last_java_home = Some(jh);
+                        }
                         g.last_prepared_dir = Some(out_dir);
-                        g.status = "Horizon resources prepared and ready to play!".to_owned();
+                        g.status = "Horizon resources prepared and ready to play offline!".to_owned();
                         g.progress = 1.0;
+                    }
+                    Err(err) if err == "Cancelled" => {
+                        g.status = "Prepare cancelled.".to_owned();
+                        g.progress = 0.0;
                     }
                     Err(err) => {
                         g.status = format!("Prepare failed: {err}");
@@ -588,7 +594,7 @@ impl HorizonOfflineApp {
             ui.add_space(4.0);
             ui.label(
                 RichText::new(
-                    "Pull official vanilla Minecraft files straight from Mojang's Piston Meta CDN, prepare Horizon resources once, and launch completely offline.",
+                    "No external Minecraft launcher required: click 'Prepare Resources' to automatically pull official vanilla files, libraries & Java 25 from Mojang, then play 100% offline.",
                 )
                 .color(MUTED)
                 .small(),
@@ -734,7 +740,7 @@ impl HorizonOfflineApp {
                 res_dir
                     .as_ref()
                     .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "Click 'Prepare Resources' after downloading vanilla files & Java 25".to_owned()),
+                    .unwrap_or_else(|| "Click 'Prepare Resources' (auto-syncs any missing Mojang files & Java 25)".to_owned()),
                 res_dir.as_deref(),
                 &self.shared,
             );
