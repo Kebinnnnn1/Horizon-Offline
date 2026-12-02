@@ -42,8 +42,9 @@ WizardStyle=modern
 LicenseFile=..\LICENSE
 OutputDir=Output
 OutputBaseFilename=Horizon-Offline-Setup-{#AppVersion}
+SetupIconFile=..\assets\horizon.ico
 UninstallDisplayName={#AppName}
-UninstallDisplayIcon={app}\{#AppExeName}
+UninstallDisplayIcon={app}\horizon.ico
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -54,6 +55,7 @@ Name: "lanfirewall"; Description: "Allow Horizon LAN multiplayer in Windows &Fir
 
 [Files]
 Source: "{#LauncherExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\assets\horizon.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\scripts\fetch-minecraft.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "..\scripts\setup-offline.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "..\scripts\build-local-sdk.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
@@ -66,9 +68,9 @@ Source: "{#PayloadDir}\*"; DestDir: "{app}\horizon"; Flags: ignoreversion recurs
 #endif
 
 [Icons]
-Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"
+Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\horizon.ico"
 Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\horizon.ico"; Tasks: desktopicon
 
 [Run]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\scripts\allow-lan-firewall.ps1"" -AppDir ""{app}"""; StatusMsg: "Allowing Horizon LAN multiplayer in Windows Firewall..."; Flags: runhidden waituntilterminated skipifsilent; Tasks: lanfirewall
