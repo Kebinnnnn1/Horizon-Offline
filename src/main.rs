@@ -27,11 +27,12 @@ use mojang::{
 };
 use ui_kit::{
     ACCENT, AMBER, ButtonTone, CANVAS, CHROME, CONTROL_BG, CONTROL_HOVER, GREEN, HAIRLINE,
-    PILL_BG, RED, RailIcon, SpringBank, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY, compact_path,
-    configure_theme_and_fonts, grouped_card, hairline_divider, handle_frameless_resize,
-    horizon_window_icon, ios_button, ios_progress_bar, ios_segmented, ios_toggle, lerp_color,
-    load_horizon_logo_texture, paint_rail_icon, paint_spinner, pill_badge, pill_chip,
-    section_caption, surface_card, window_ctrl_btn, with_alpha,
+    PILL_BG, RED, RailIcon, SpringBank, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY, WinCtrl,
+    blend_over, compact_path, configure_theme_and_fonts, grouped_card, hairline_divider,
+    handle_frameless_resize, horizon_window_icon, icon_refresh_button, ios_button,
+    ios_progress_bar, ios_segmented, ios_toggle, left_label, lerp_color, load_horizon_logo_texture,
+    paint_rail_icon, paint_spinner, pill_badge, pill_chip, section_caption, status_dot,
+    surface_card, window_ctrl_btn,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -139,10 +140,7 @@ impl HorizonOfflineApp {
     }
 
     fn switch_tab(&mut self, next: Tab) {
-        if self.tab != next {
-            self.tab = next;
-            self.springs.snap(Id::new("page_settle"), 1.0, 1.0, 0.22);
-        }
+        self.tab = next;
     }
 
     fn push_log(shared: &Arc<Mutex<SharedWorker>>, line: impl Into<String>) {
@@ -637,9 +635,9 @@ impl HorizonOfflineApp {
                         ui,
                         &mut self.springs,
                         "cta_play",
-                        "▶  Play Offline",
+                        "Play Offline",
                         ButtonTone::PrimaryPill,
-                        Vec2::new(142.0, 38.0),
+                        Vec2::new(136.0, 38.0),
                         !busy,
                     )
                     .clicked()
@@ -688,6 +686,7 @@ impl HorizonOfflineApp {
                 ui.label(RichText::new("Username").size(12.5).color(TEXT_SECONDARY));
                 ui.add(
                     egui::TextEdit::singleline(&mut self.settings.username)
+                        .margin(Margin::symmetric(10, 6))
                         .desired_width(148.0)
                         .hint_text("Player"),
                 );
@@ -706,17 +705,9 @@ impl HorizonOfflineApp {
                             ui.selectable_value(&mut self.selected_build, idx, &b.label);
                         }
                     });
-                if ios_button(
-                    ui,
-                    &mut self.springs,
-                    "refresh_builds_btn",
-                    "↻",
-                    ButtonTone::Subtle,
-                    Vec2::new(28.0, 26.0),
-                    !busy,
-                )
-                .on_hover_text("Rescan Horizon builds")
-                .clicked()
+                if icon_refresh_button(ui, &mut self.springs, "refresh_builds_btn", !busy)
+                    .on_hover_text("Rescan Horizon builds")
+                    .clicked()
                 {
                     do_refresh = true;
                 }
@@ -858,11 +849,8 @@ impl HorizonOfflineApp {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 let dot_col = if lan_fw_ok { GREEN } else { AMBER };
-                ui.label(RichText::new("●").size(8.5).color(dot_col));
-                ui.add_sized(
-                    [110.0, 22.0],
-                    egui::Label::new(RichText::new("LAN & Firewall").size(12.5).strong().color(TEXT_PRIMARY)),
-                );
+                status_dot(ui, dot_col);
+                left_label(ui, 114.0, RichText::new("LAN & Firewall").size(12.5).strong().color(TEXT_PRIMARY));
                 let lan_summary = match (&lan_ip, lan_fw_ok) {
                     (Some(ip), true) => format!("Allowed · {ip}"),
                     (Some(ip), false) => format!("Firewall not set · {ip}"),
@@ -925,7 +913,7 @@ impl HorizonOfflineApp {
                 );
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ios_button(ui, &mut self.springs, "ver_refresh", "↻  Refresh", ButtonTone::PrimaryPill, Vec2::new(108.0, 36.0), !busy).clicked() {
+                if ios_button(ui, &mut self.springs, "ver_refresh", "Refresh", ButtonTone::PrimaryPill, Vec2::new(104.0, 36.0), !busy).clicked() {
                     self.spawn_manifest_fetch(ctx.clone(), false);
                 }
             });
@@ -948,6 +936,7 @@ impl HorizonOfflineApp {
                 ui.add_space(6.0);
                 ui.add(
                     egui::TextEdit::singleline(&mut self.version_search)
+                        .margin(Margin::symmetric(10, 6))
                         .desired_width(142.0)
                         .hint_text("Search e.g. 26.3"),
                 );
@@ -1012,10 +1001,7 @@ impl HorizonOfflineApp {
 
                         ui.add_space(5.0);
                         ui.horizontal(|ui| {
-                            ui.add_sized(
-                                [86.0, 22.0],
-                                egui::Label::new(RichText::new(&v.id).size(13.0).strong().color(TEXT_PRIMARY)),
-                            );
+                            left_label(ui, 86.0, RichText::new(&v.id).size(13.0).strong().color(TEXT_PRIMARY));
                             if v.id == PINNED_MC_VERSION {
                                 pill_badge(ui, "HORIZON", ACCENT);
                             } else {
@@ -1100,7 +1086,7 @@ impl HorizonOfflineApp {
                         Self::set_status(&self.shared, err, None);
                     }
                 }
-                if ios_button(ui, &mut self.springs, "mods_ref", "↻", ButtonTone::Ghost, Vec2::new(30.0, 32.0), true)
+                if icon_refresh_button(ui, &mut self.springs, "mods_ref", true)
                     .on_hover_text("Rescan mods")
                     .clicked()
                 {
@@ -1234,14 +1220,14 @@ impl HorizonOfflineApp {
                     hairline_divider(ui);
                     ui.add_space(5.0);
                     ui.horizontal(|ui| {
-                        ui.add_sized([120.0, 22.0], egui::Label::new(RichText::new("Parallel jobs").size(12.5).color(TEXT_SECONDARY)));
+                        left_label(ui, 120.0, RichText::new("Parallel jobs").size(12.5).color(TEXT_SECONDARY));
                         ui.add(egui::Slider::new(&mut self.settings.download_jobs, 1..=24));
                     });
                     ui.add_space(5.0);
                     hairline_divider(ui);
                     ui.add_space(5.0);
                     ui.horizontal(|ui| {
-                        ui.add_sized([120.0, 22.0], egui::Label::new(RichText::new("Start fullscreen").size(12.5).color(TEXT_SECONDARY)));
+                        left_label(ui, 120.0, RichText::new("Start fullscreen").size(12.5).color(TEXT_SECONDARY));
                         ios_toggle(ui, &mut self.springs, "settings_fs", &mut self.settings.fullscreen);
                     });
                     ui.add_space(5.0);
@@ -1308,14 +1294,13 @@ impl eframe::App for HorizonOfflineApp {
                     // Right-aligned live status pill + divider + minimal window controls
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        if window_ctrl_btn(ui, &mut self.springs, "win_close", "×", true).clicked() {
+                        if window_ctrl_btn(ui, &mut self.springs, "win_close", WinCtrl::Close).clicked() {
                             ctx.send_viewport_cmd(ViewportCommand::Close);
                         }
-                        let max_glyph = if is_max { "❐" } else { "□" };
-                        if window_ctrl_btn(ui, &mut self.springs, "win_max", max_glyph, false).clicked() {
+                        if window_ctrl_btn(ui, &mut self.springs, "win_max", WinCtrl::Maximize(is_max)).clicked() {
                             ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
                         }
-                        if window_ctrl_btn(ui, &mut self.springs, "win_min", "—", false).clicked() {
+                        if window_ctrl_btn(ui, &mut self.springs, "win_min", WinCtrl::Minimize).clicked() {
                             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
                         }
 
@@ -1348,7 +1333,7 @@ impl eframe::App for HorizonOfflineApp {
                                         paint_spinner(ui, sr.center(), 4.5, ACCENT);
                                     } else {
                                         let dot_col = if ready { GREEN } else { AMBER };
-                                        ui.label(RichText::new("●").size(8.5).color(dot_col));
+                                        status_dot(ui, dot_col);
                                     }
                                     ui.label(RichText::new(short_status).size(11.5).color(TEXT_SECONDARY));
                                 });
@@ -1408,7 +1393,7 @@ impl eframe::App for HorizonOfflineApp {
                     0.18,
                 );
                 let target_idx = top_active.unwrap_or(0) as f32;
-                let pill_idx = self.springs.animate(ctx, Id::new("rail_pill"), target_idx, 0.84, 0.24);
+                let pill_idx = self.springs.animate(ctx, Id::new("rail_pill"), target_idx, 1.0, 0.20);
 
                 let painter = ui.painter();
                 if pill_alpha > 0.02 {
@@ -1419,7 +1404,7 @@ impl eframe::App for HorizonOfflineApp {
                     painter.rect_filled(
                         pill_r,
                         CornerRadius::same(10),
-                        with_alpha(ACCENT, (38.0 * pill_alpha).round() as u8),
+                        blend_over(CHROME, ACCENT, 0.16 * pill_alpha),
                     );
                 }
 
@@ -1459,7 +1444,7 @@ impl eframe::App for HorizonOfflineApp {
                         ctx.set_cursor_icon(CursorIcon::PointingHand);
                     }
                     if on_settings {
-                        ui.painter().rect_filled(set_r, CornerRadius::same(10), with_alpha(ACCENT, 38));
+                        ui.painter().rect_filled(set_r, CornerRadius::same(10), blend_over(CHROME, ACCENT, 0.16));
                     } else if set_resp.hovered() {
                         ui.painter().rect_filled(set_r, CornerRadius::same(10), CONTROL_BG);
                     }
@@ -1594,24 +1579,18 @@ impl eframe::App for HorizonOfflineApp {
                 });
         }
 
-        // ── 4. Main Midnight Navy Canvas with Critically-Damped Page Settle ──
-        let settle = self.springs.animate(ctx, Id::new("page_settle"), 0.0, 1.0, 0.22);
+        // ── 4. Main Midnight Navy Canvas (instant crisp switch, zero layout shift) ──
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(CANVAS).inner_margin(Margin::symmetric(28, 20)))
-            .show(ctx, |ui| {
-                if settle > 0.002 {
-                    ui.add_space((settle * 8.0).clamp(0.0, 8.0));
+            .show(ctx, |ui| match self.tab {
+                Tab::Play => {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| self.ui_play_tab(ui, ctx, busy));
                 }
-                match self.tab {
-                    Tab::Play => {
-                        egui::ScrollArea::vertical()
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| self.ui_play_tab(ui, ctx, busy));
-                    }
-                    Tab::Versions => self.ui_versions_tab(ui, ctx, busy),
-                    Tab::Mods => self.ui_mods_tab(ui),
-                    Tab::Settings => self.ui_settings_tab(ui),
-                }
+                Tab::Versions => self.ui_versions_tab(ui, ctx, busy),
+                Tab::Mods => self.ui_mods_tab(ui),
+                Tab::Settings => self.ui_settings_tab(ui),
             });
     }
 }
@@ -1637,11 +1616,8 @@ fn env_row(
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         let dot_col = if ok { GREEN } else { AMBER };
-        ui.label(RichText::new("●").size(8.5).color(dot_col));
-        ui.add_sized(
-            [110.0, 22.0],
-            egui::Label::new(RichText::new(title).size(12.5).strong().color(TEXT_PRIMARY)),
-        );
+        status_dot(ui, dot_col);
+        left_label(ui, 114.0, RichText::new(title).size(12.5).strong().color(TEXT_PRIMARY));
         let shown = compact_path(detail, max_chars);
         ui.label(RichText::new(shown).size(12.0).color(TEXT_SECONDARY))
             .on_hover_text(detail);
@@ -1692,11 +1668,12 @@ fn folder_setting_row(
 ) {
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        ui.add_sized(
-            [120.0, 22.0],
-            egui::Label::new(RichText::new(label).size(12.5).color(TEXT_SECONDARY)),
+        left_label(ui, 120.0, RichText::new(label).size(12.5).color(TEXT_SECONDARY));
+        ui.add(
+            egui::TextEdit::singleline(value)
+                .margin(Margin::symmetric(10, 6))
+                .desired_width(input_w),
         );
-        ui.add(egui::TextEdit::singleline(value).desired_width(input_w));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ios_button(
                 ui,
@@ -1747,12 +1724,10 @@ fn text_setting_row(
 ) {
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        ui.add_sized(
-            [120.0, 22.0],
-            egui::Label::new(RichText::new(label).size(12.5).color(TEXT_SECONDARY)),
-        );
+        left_label(ui, 120.0, RichText::new(label).size(12.5).color(TEXT_SECONDARY));
         ui.add(
             egui::TextEdit::singleline(value)
+                .margin(Margin::symmetric(10, 6))
                 .desired_width(input_w)
                 .hint_text(hint),
         );

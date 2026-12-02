@@ -1,39 +1,40 @@
 //! Presentia-inspired Midnight Navy UI kit + official Horizon logo + Apple WWDC spring physics.
 //!
-//! Layout grammar:
-//! - Frameless window with integrated 46px top header (logo, version, breadcrumb pill, live status
-//!   pill with animated spinner, and quiet window controls)
-//! - Slim 52px left icon rail with spring-gliding active pill and bottom-pinned utility icons
-//! - Deep midnight-navy canvas (`#0C1220`) with subtle `#131C30` rounded cards and full-pill CTA
+//! Strict craft rules enforced here:
+//! - Valid alpha colors ONLY (`from_rgb` or `from_rgba_unmultiplied` — NEVER unscaled `from_rgba_premultiplied`)
+//! - Drawn geometric vector icons (consistent 1.5px stroke weight, zero Unicode glyph misalignment)
+//! - Asymmetric press/release tactile springs (`0.08s` down / `0.16s` release), critically damped
+//!   sub-220ms nav & segmented glides (`damping 1.0`), zero layout-shifting page transitions
 
 use std::collections::HashMap;
 use std::f32::consts::TAU;
 
 use eframe::egui::{
-    self, Align2, Color32, ColorImage, CornerRadius, CursorIcon, FontData, FontDefinitions,
-    FontFamily, FontId, Id, Margin, Pos2, Rect, ResizeDirection, RichText, Sense, Stroke,
+    self, Align, Align2, Color32, ColorImage, CornerRadius, CursorIcon, FontData, FontDefinitions,
+    FontFamily, FontId, Id, Layout, Margin, Pos2, Rect, ResizeDirection, RichText, Sense, Stroke,
     StrokeKind, TextureHandle, TextureOptions, Ui, Vec2, ViewportCommand,
 };
 
-// ── Presentia-Inspired Midnight Navy Palette + Horizon Logo Accent ──────────
-pub const CANVAS: Color32 = Color32::from_rgb(12, 18, 32); // #0C1220 deep midnight navy
-pub const CHROME: Color32 = Color32::from_rgb(15, 22, 38); // #0F1626 header & slim icon rail
-pub const SURFACE: Color32 = Color32::from_rgb(19, 28, 48); // #131C30 elevated content card
-pub const PILL_BG: Color32 = Color32::from_rgb(24, 34, 56); // #182238 breadcrumb & status pill
-pub const CONTROL_BG: Color32 = Color32::from_rgb(26, 37, 61); // #1A253D subtle control fill
-pub const CONTROL_HOVER: Color32 = Color32::from_rgb(35, 49, 78); // #23314E hover fill
-pub const HAIRLINE: Color32 = Color32::from_rgba_premultiplied(148, 163, 184, 24); // Crisp subtle divider
-pub const CARD_STROKE: Color32 = Color32::from_rgba_premultiplied(148, 163, 184, 28); // Whisper card edge
+// ── Presentia-Inspired Midnight Navy Palette (100% solid/valid alpha) ───────
+pub const CANVAS: Color32 = Color32::from_rgb(11, 17, 30); // #0B111E deep midnight navy
+pub const CHROME: Color32 = Color32::from_rgb(14, 21, 37); // #0E1525 integrated top bar & rail
+pub const SURFACE: Color32 = Color32::from_rgb(18, 27, 46); // #121B2E elevated card
+pub const PILL_BG: Color32 = Color32::from_rgb(24, 35, 58); // #18233A status & breadcrumb pill
+pub const CONTROL_BG: Color32 = Color32::from_rgb(25, 37, 62); // #19253E subtle control fill
+pub const CONTROL_HOVER: Color32 = Color32::from_rgb(34, 49, 80); // #223150 hover fill
+pub const INPUT_BG: Color32 = Color32::from_rgb(13, 20, 35); // #0D1423 recessed input field
+pub const HAIRLINE: Color32 = Color32::from_rgb(29, 41, 66); // #1D2942 crisp 1px divider
+pub const CARD_STROKE: Color32 = Color32::from_rgb(32, 46, 74); // #202E4A whisper card border
 
-pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(244, 247, 252);
-pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(142, 156, 180);
-pub const TEXT_TERTIARY: Color32 = Color32::from_rgb(92, 107, 132);
+pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(243, 246, 252);
+pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(146, 160, 185);
+pub const TEXT_TERTIARY: Color32 = Color32::from_rgb(94, 110, 138);
 
 /// Luminous Horizon Lavender-Violet — matches the exact horizontal bar in `assets/horizon.png`
-/// and achieves 7.8:1 contrast with dark pill CTA text (`ON_ACCENT`).
+/// (7.8:1 WCAG AAA contrast with `ON_ACCENT`).
 pub const ACCENT: Color32 = Color32::from_rgb(157, 141, 255); // #9D8DFF
-pub const ACCENT_HOVER: Color32 = Color32::from_rgb(174, 161, 255);
-pub const ON_ACCENT: Color32 = Color32::from_rgb(10, 14, 26); // Crisp dark text on luminous pill
+pub const ACCENT_HOVER: Color32 = Color32::from_rgb(174, 160, 255);
+pub const ON_ACCENT: Color32 = Color32::from_rgb(10, 14, 26);
 pub const GREEN: Color32 = Color32::from_rgb(74, 222, 128); // #4ADE80
 pub const AMBER: Color32 = Color32::from_rgb(251, 191, 36); // #FBBF24
 pub const RED: Color32 = Color32::from_rgb(248, 113, 113); // #F87171
@@ -130,10 +131,6 @@ impl SpringBank {
         }
         spring.value
     }
-
-    pub fn snap(&mut self, id: Id, value: f32, damping: f32, response: f32) {
-        self.springs.insert(id, Spring::new(value, damping, response));
-    }
 }
 
 // ── Color & Typography Helpers ──────────────────────────────────────────────
@@ -147,6 +144,12 @@ pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
         mix(a.b(), b.b()),
         mix(a.a(), b.a()),
     )
+}
+
+/// Blends `fg` over `bg` at `alpha` (`0.0..=1.0`) to produce a crisp opaque Color32 —
+/// completely immune to premultiplied-alpha GPU clamping artifacts.
+pub fn blend_over(bg: Color32, fg: Color32, alpha: f32) -> Color32 {
+    lerp_color(bg, fg, alpha.clamp(0.0, 1.0))
 }
 
 pub fn with_alpha(c: Color32, alpha: u8) -> Color32 {
@@ -186,55 +189,56 @@ pub fn configure_theme_and_fonts(ctx: &egui::Context) {
 
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = Vec2::new(8.0, 6.0);
-    style.spacing.button_padding = Vec2::new(10.0, 5.0);
-    style.spacing.interact_size.y = 26.0;
+    style.spacing.button_padding = Vec2::new(10.0, 6.0);
+    style.spacing.interact_size.y = 28.0;
+    style.spacing.combo_height = 240.0;
     style.interaction.tooltip_delay = 0.22;
-    style.animation_time = 0.14;
+    style.animation_time = 0.12;
 
     let mut visuals = egui::Visuals::dark();
     visuals.window_fill = CANVAS;
     visuals.panel_fill = CANVAS;
-    visuals.extreme_bg_color = Color32::from_rgb(14, 21, 37);
+    visuals.extreme_bg_color = INPUT_BG;
     visuals.faint_bg_color = SURFACE;
-    visuals.window_stroke = Stroke::NONE;
+    visuals.window_stroke = Stroke::new(1.0_f32, CARD_STROKE);
     visuals.popup_shadow = egui::epaint::Shadow {
-        offset: [0, 10],
-        blur: 24,
+        offset: [0, 8],
+        blur: 20,
         spread: 0,
-        color: Color32::from_black_alpha(150),
+        color: Color32::from_black_alpha(130),
     };
 
     visuals.widgets.noninteractive.bg_fill = SURFACE;
     visuals.widgets.noninteractive.weak_bg_fill = SURFACE;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::NONE;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, HAIRLINE);
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
     visuals.widgets.noninteractive.corner_radius = CornerRadius::same(8);
 
     visuals.widgets.inactive.bg_fill = CONTROL_BG;
     visuals.widgets.inactive.weak_bg_fill = CONTROL_BG;
-    visuals.widgets.inactive.bg_stroke = Stroke::NONE;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, CARD_STROKE);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
     visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
 
     visuals.widgets.hovered.bg_fill = CONTROL_HOVER;
     visuals.widgets.hovered.weak_bg_fill = CONTROL_HOVER;
-    visuals.widgets.hovered.bg_stroke = Stroke::NONE;
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(56, 76, 114));
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
     visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
 
-    visuals.widgets.active.bg_fill = ACCENT;
-    visuals.widgets.active.weak_bg_fill = ACCENT;
-    visuals.widgets.active.bg_stroke = Stroke::NONE;
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, ON_ACCENT);
+    visuals.widgets.active.bg_fill = CONTROL_HOVER;
+    visuals.widgets.active.weak_bg_fill = CONTROL_HOVER;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
     visuals.widgets.active.corner_radius = CornerRadius::same(8);
 
-    visuals.selection.bg_fill = with_alpha(ACCENT, 80);
+    visuals.selection.bg_fill = blend_over(INPUT_BG, ACCENT, 0.35);
     visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
     style.visuals = visuals;
     ctx.set_style(style);
 }
 
-// ── Frameless Edge Resize & Window Controls ─────────────────────────────────
+// ── Frameless Edge Resize & Drawn Vector Window Controls ────────────────────
 
 pub fn handle_frameless_resize(ctx: &egui::Context) {
     let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
@@ -271,13 +275,19 @@ pub fn handle_frameless_resize(ctx: &egui::Context) {
     }
 }
 
-/// Minimal `—` / `□` / `×` controls for the right end of the integrated header bar.
+#[derive(Clone, Copy)]
+pub enum WinCtrl {
+    Minimize,
+    Maximize(bool),
+    Close,
+}
+
+/// Crisp vector-drawn `—` / `□` / `×` controls with asymmetric press feedback.
 pub fn window_ctrl_btn(
     ui: &mut Ui,
     springs: &mut SpringBank,
     id_salt: &str,
-    glyph: &str,
-    is_close: bool,
+    kind: WinCtrl,
 ) -> egui::Response {
     let id = ui.make_persistent_id(id_salt);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(30.0, 26.0), Sense::click());
@@ -285,35 +295,58 @@ pub fn window_ctrl_btn(
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     let hover = springs.animate(ui.ctx(), id.with("h"), if resp.hovered() { 1.0 } else { 0.0 }, 1.0, 0.14);
+    let pressed = resp.is_pointer_button_down_on();
     let press = springs.animate(
         ui.ctx(),
         id.with("p"),
-        if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 },
-        0.95,
-        0.10,
+        if pressed { 1.0 } else { 0.0 },
+        if pressed { 1.0 } else { 0.92 },
+        if pressed { 0.08 } else { 0.16 },
     );
 
+    let is_close = matches!(kind, WinCtrl::Close);
     let bg_target = if is_close {
-        Color32::from_rgb(220, 62, 62)
+        Color32::from_rgb(212, 58, 62)
     } else {
         CONTROL_HOVER
     };
     if hover > 0.01 {
-        let scale = 1.0 - 0.06 * press;
+        let scale = 1.0 - 0.05 * press;
         let draw = Rect::from_center_size(rect.center(), rect.size() * scale);
         ui.painter().rect_filled(
             draw,
             CornerRadius::same(6),
-            lerp_color(Color32::TRANSPARENT, bg_target, hover),
+            blend_over(CHROME, bg_target, hover),
         );
     }
     let fg = lerp_color(TEXT_SECONDARY, Color32::WHITE, hover);
-    ui.painter()
-        .text(rect.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(13.0), fg);
+    let c = rect.center();
+    let stroke = Stroke::new(1.3_f32, fg);
+    let p = ui.painter();
+    match kind {
+        WinCtrl::Minimize => {
+            p.line_segment([Pos2::new(c.x - 4.5, c.y + 0.5), Pos2::new(c.x + 4.5, c.y + 0.5)], stroke);
+        }
+        WinCtrl::Maximize(false) => {
+            let r = Rect::from_center_size(c, Vec2::splat(8.5));
+            p.rect_stroke(r, CornerRadius::same(1), stroke, StrokeKind::Middle);
+        }
+        WinCtrl::Maximize(true) => {
+            let back = Rect::from_center_size(Pos2::new(c.x + 1.5, c.y - 1.5), Vec2::splat(7.0));
+            let front = Rect::from_center_size(Pos2::new(c.x - 1.5, c.y + 1.5), Vec2::splat(7.0));
+            p.rect_stroke(back, CornerRadius::same(1), Stroke::new(1.2_f32, with_alpha(fg, 170)), StrokeKind::Middle);
+            p.rect_filled(front, CornerRadius::same(1), blend_over(CHROME, bg_target, hover));
+            p.rect_stroke(front, CornerRadius::same(1), stroke, StrokeKind::Middle);
+        }
+        WinCtrl::Close => {
+            p.line_segment([Pos2::new(c.x - 4.0, c.y - 4.0), Pos2::new(c.x + 4.0, c.y + 4.0)], stroke);
+            p.line_segment([Pos2::new(c.x + 4.0, c.y - 4.0), Pos2::new(c.x - 4.0, c.y + 4.0)], stroke);
+        }
+    }
     resp
 }
 
-// ── Crisp Custom Vector Icons (pixel-sharp at any DPI, zero font fallback issues) ──
+// ── Crisp Custom Geometric Vector Icons (uniform 1.5px stroke) ──────────────
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum RailIcon {
@@ -324,87 +357,130 @@ pub enum RailIcon {
     Settings,
 }
 
-/// Paints razor-sharp geometric vector icons for the 52px slim sidebar rail.
 pub fn paint_rail_icon(painter: &egui::Painter, center: Pos2, icon: RailIcon, color: Color32) {
-    let stroke = Stroke::new(1.6_f32, color);
+    let stroke = Stroke::new(1.5_f32, color);
     match icon {
         RailIcon::Play => {
-            // Crisp rounded-feel play triangle
             let pts = vec![
-                Pos2::new(center.x - 4.5, center.y - 6.0),
-                Pos2::new(center.x + 6.5, center.y),
-                Pos2::new(center.x - 4.5, center.y + 6.0),
+                Pos2::new(center.x - 4.2, center.y - 5.8),
+                Pos2::new(center.x + 6.2, center.y),
+                Pos2::new(center.x - 4.2, center.y + 5.8),
             ];
             painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
         }
         RailIcon::Versions => {
-            // Download arrow into tray
             painter.line_segment(
-                [Pos2::new(center.x, center.y - 6.5), Pos2::new(center.x, center.y + 2.5)],
+                [Pos2::new(center.x, center.y - 6.0), Pos2::new(center.x, center.y + 2.5)],
                 stroke,
             );
             painter.line_segment(
-                [Pos2::new(center.x - 4.0, center.y - 1.0), Pos2::new(center.x, center.y + 3.0)],
+                [Pos2::new(center.x - 3.8, center.y - 1.0), Pos2::new(center.x, center.y + 2.8)],
                 stroke,
             );
             painter.line_segment(
-                [Pos2::new(center.x + 4.0, center.y - 1.0), Pos2::new(center.x, center.y + 3.0)],
+                [Pos2::new(center.x + 3.8, center.y - 1.0), Pos2::new(center.x, center.y + 2.8)],
                 stroke,
             );
             painter.line_segment(
-                [Pos2::new(center.x - 6.0, center.y + 6.0), Pos2::new(center.x + 6.0, center.y + 6.0)],
+                [Pos2::new(center.x - 5.8, center.y + 5.8), Pos2::new(center.x + 5.8, center.y + 5.8)],
                 stroke,
             );
         }
         RailIcon::Mods => {
-            // 2x2 stacked blocks (clean modules icon)
             let s = 4.6_f32;
-            for (dx, dy) in [(-5.8, -5.8), (1.2, -5.8), (-5.8, 1.2), (1.2, 1.2)] {
+            for (dx, dy) in [(-5.6, -5.6), (1.0, -5.6), (-5.6, 1.0), (1.0, 1.0)] {
                 let r = Rect::from_min_size(Pos2::new(center.x + dx, center.y + dy), Vec2::splat(s));
                 painter.rect_stroke(r, CornerRadius::same(1), stroke, StrokeKind::Middle);
             }
         }
         RailIcon::Logs => {
-            // Minimal terminal prompt `>_` inside rounded outline
-            let box_r = Rect::from_center_size(center, Vec2::new(14.5, 12.5));
+            let box_r = Rect::from_center_size(center, Vec2::new(14.5, 12.0));
             painter.rect_stroke(box_r, CornerRadius::same(3), stroke, StrokeKind::Middle);
             painter.line_segment(
-                [Pos2::new(center.x - 3.8, center.y - 2.2), Pos2::new(center.x - 1.2, center.y)],
+                [Pos2::new(center.x - 3.8, center.y - 2.0), Pos2::new(center.x - 1.2, center.y)],
                 stroke,
             );
             painter.line_segment(
-                [Pos2::new(center.x - 3.8, center.y + 2.2), Pos2::new(center.x - 1.2, center.y)],
+                [Pos2::new(center.x - 3.8, center.y + 2.0), Pos2::new(center.x - 1.2, center.y)],
                 stroke,
             );
             painter.line_segment(
-                [Pos2::new(center.x + 0.8, center.y + 2.2), Pos2::new(center.x + 4.2, center.y + 2.2)],
+                [Pos2::new(center.x + 0.8, center.y + 2.0), Pos2::new(center.x + 4.0, center.y + 2.0)],
                 stroke,
             );
         }
         RailIcon::Settings => {
-            // Clean gear: outer teeth + center ring
-            painter.circle_stroke(center, 3.0, stroke);
-            painter.circle_stroke(center, 6.2, Stroke::new(1.4_f32, with_alpha(color, 180)));
+            painter.circle_stroke(center, 2.8, stroke);
+            painter.circle_stroke(center, 5.8, Stroke::new(1.4_f32, with_alpha(color, 185)));
             for i in 0..8 {
                 let a = (i as f32) * (TAU / 8.0);
-                let p0 = Pos2::new(center.x + a.cos() * 5.8, center.y + a.sin() * 5.8);
-                let p1 = Pos2::new(center.x + a.cos() * 8.0, center.y + a.sin() * 8.0);
-                painter.line_segment([p0, p1], Stroke::new(1.7_f32, color));
+                let p0 = Pos2::new(center.x + a.cos() * 5.6, center.y + a.sin() * 5.6);
+                let p1 = Pos2::new(center.x + a.cos() * 7.6, center.y + a.sin() * 7.6);
+                painter.line_segment([p0, p1], Stroke::new(1.6_f32, color));
             }
         }
     }
 }
 
-/// Draws a sleek rotating circular arc spinner (just like Presentia's loading spinner!).
+/// Crisp vector refresh icon button (replaces uneven Unicode `↻`).
+pub fn icon_refresh_button(
+    ui: &mut Ui,
+    springs: &mut SpringBank,
+    id_salt: impl std::hash::Hash,
+    enabled: bool,
+) -> egui::Response {
+    let id = ui.make_persistent_id(id_salt);
+    let (rect, resp) = ui.allocate_exact_size(
+        Vec2::splat(28.0),
+        if enabled { Sense::click() } else { Sense::hover() },
+    );
+    if enabled && resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let hover = springs.animate(ui.ctx(), id.with("h"), if enabled && resp.hovered() { 1.0 } else { 0.0 }, 1.0, 0.14);
+    let pressed = enabled && resp.is_pointer_button_down_on();
+    let press = springs.animate(
+        ui.ctx(),
+        id.with("p"),
+        if pressed { 1.0 } else { 0.0 },
+        if pressed { 1.0 } else { 0.92 },
+        if pressed { 0.08 } else { 0.16 },
+    );
+
+    let draw = Rect::from_center_size(rect.center(), rect.size() * (1.0 - 0.04 * press));
+    let bg = lerp_color(CONTROL_BG, CONTROL_HOVER, hover);
+    ui.painter().rect_filled(draw, CornerRadius::same(7), bg);
+
+    let fg = if !enabled {
+        TEXT_TERTIARY
+    } else {
+        lerp_color(TEXT_SECONDARY, TEXT_PRIMARY, hover)
+    };
+    let c = draw.center();
+    let r = 5.2_f32;
+    let mut pts = Vec::with_capacity(14);
+    for i in 0..=13 {
+        let a = -0.5 + (TAU * 0.78) * (i as f32 / 13.0);
+        pts.push(Pos2::new(c.x + a.cos() * r, c.y + a.sin() * r));
+    }
+    let st = Stroke::new(1.5_f32, fg);
+    ui.painter().add(egui::Shape::line(pts, st));
+    // Tiny arrowhead at top-right of arc
+    let tip = Pos2::new(c.x + (-0.5_f32).cos() * r, c.y + (-0.5_f32).sin() * r);
+    ui.painter().line_segment([tip, Pos2::new(tip.x - 3.2, tip.y - 0.6)], st);
+    ui.painter().line_segment([tip, Pos2::new(tip.x - 0.4, tip.y - 3.4)], st);
+    resp
+}
+
+/// Sleek rotating circular arc spinner (matches Presentia's loading ring).
 pub fn paint_spinner(ui: &Ui, center: Pos2, radius: f32, color: Color32) {
     let time = ui.input(|i| i.time) as f32;
-    let start = time * 5.0;
+    let start = time * 5.2;
     let sweep = TAU * 0.68;
     let segments = 18;
     let painter = ui.painter();
 
-    // Subtle track ring
-    painter.circle_stroke(center, radius, Stroke::new(1.8_f32, with_alpha(color, 45)));
+    painter.circle_stroke(center, radius, Stroke::new(1.8_f32, blend_over(PILL_BG, color, 0.22)));
 
     let mut pts = Vec::with_capacity(segments + 1);
     for i in 0..=segments {
@@ -417,8 +493,25 @@ pub fn paint_spinner(ui: &Ui, center: Pos2, radius: f32, color: Color32) {
 
 // ── Layout & Container Primitives ───────────────────────────────────────────
 
+/// Crisp vector-drawn 7px status dot (optically centered, zero Unicode glyph misalignment).
+pub fn status_dot(ui: &mut Ui, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(10.0, 16.0), Sense::hover());
+    ui.painter().circle_filled(rect.center(), 3.5, color);
+}
+
+/// Strictly LEFT-ALIGNED fixed-width label (fixes `egui::Ui::add_sized` centering bug!).
+pub fn left_label(ui: &mut Ui, width: f32, text: RichText) {
+    ui.allocate_ui_with_layout(
+        Vec2::new(width, 22.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.label(text);
+        },
+    );
+}
+
 pub fn section_caption(ui: &mut Ui, title: &str) {
-    ui.add_space(2.0);
+    ui.add_space(4.0);
     ui.label(
         RichText::new(title.to_ascii_uppercase())
             .size(10.5)
@@ -428,7 +521,6 @@ pub fn section_caption(ui: &mut Ui, title: &str) {
     ui.add_space(4.0);
 }
 
-/// Presentia-style midnight elevated surface card (`#131C30`, whisper subtle edge, `12px` radius).
 pub fn surface_card() -> egui::Frame {
     egui::Frame::new()
         .fill(SURFACE)
@@ -437,7 +529,6 @@ pub fn surface_card() -> egui::Frame {
         .inner_margin(Margin::symmetric(16, 12))
 }
 
-/// Compact grouped card for stacked hairline-divided rows.
 pub fn grouped_card() -> egui::Frame {
     egui::Frame::new()
         .fill(SURFACE)
@@ -452,7 +543,6 @@ pub fn hairline_divider(ui: &mut Ui) {
         .line_segment([rect.left_center(), rect.right_center()], Stroke::new(1.0_f32, HAIRLINE));
 }
 
-/// Soft rounded pill chip (breadcrumb pill in top bar, status badges in lists).
 pub fn pill_chip(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
     egui::Frame::new()
         .fill(bg)
@@ -464,23 +554,18 @@ pub fn pill_chip(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
         });
 }
 
-/// Soft tinted badge pill (`INSTALLED`, `WASM`, `NATIVE`, `HORIZON`).
 pub fn pill_badge(ui: &mut Ui, text: &str, color: Color32) {
-    pill_chip(ui, text, color, with_alpha(color, 30));
+    pill_chip(ui, text, color, blend_over(SURFACE, color, 0.16));
 }
 
-// ── Tactile Spring-Animated Controls ────────────────────────────────────────
+// ── Tactile Spring-Animated Controls (Asymmetric Press/Release) ─────────────
 
 #[derive(Clone, Copy)]
 #[allow(dead_code)]
 pub enum ButtonTone {
-    /// Luminous full-pill CTA (matches Presentia's bright top-right pill button!)
     PrimaryPill,
-    /// Subtle midnight rounded button
     Subtle,
-    /// Ghost text link button (transparent -> soft hover pill)
     Ghost,
-    /// Danger action (Cancel)
     Danger,
 }
 
@@ -509,7 +594,7 @@ pub fn ios_button(
             .size()
             .x
     });
-    let pad = if is_pill { 32.0 } else { 22.0 };
+    let pad = if is_pill { 30.0 } else { 22.0 };
     let desired = Vec2::new((text_width + pad).max(min_size.x), min_size.y);
     let (rect, response) = ui.allocate_exact_size(
         desired,
@@ -522,29 +607,36 @@ pub fn ios_button(
     let pressed = enabled && response.is_pointer_button_down_on();
     let hovered = enabled && response.hovered();
 
-    let press_t = springs.animate(ui.ctx(), id.with("press"), if pressed { 1.0 } else { 0.0 }, 0.95, 0.11);
-    let hover_t = springs.animate(ui.ctx(), id.with("hover"), if hovered { 1.0 } else { 0.0 }, 1.0, 0.16);
+    // Asymmetric timing: snappy instant press-down (80ms), smooth spring release (160ms)
+    let press_t = springs.animate(
+        ui.ctx(),
+        id.with("press"),
+        if pressed { 1.0 } else { 0.0 },
+        if pressed { 1.0 } else { 0.92 },
+        if pressed { 0.08 } else { 0.16 },
+    );
+    let hover_t = springs.animate(ui.ctx(), id.with("hover"), if hovered { 1.0 } else { 0.0 }, 1.0, 0.15);
 
-    let scale = 1.0 - 0.035 * press_t;
+    let scale = 1.0 - 0.032 * press_t;
     let draw_rect = Rect::from_center_size(rect.center(), rect.size() * scale);
     let radius = if is_pill {
         (draw_rect.height() * 0.5).round() as u8
     } else {
-        (draw_rect.height() * 0.28).clamp(6.0, 10.0).round() as u8
+        (draw_rect.height() * 0.28).clamp(6.0, 9.0).round() as u8
     };
 
     let (base_bg, hover_bg, text_col) = match tone {
         ButtonTone::PrimaryPill => (ACCENT, ACCENT_HOVER, ON_ACCENT),
         ButtonTone::Subtle => (CONTROL_BG, CONTROL_HOVER, TEXT_PRIMARY),
-        ButtonTone::Ghost => (Color32::TRANSPARENT, CONTROL_BG, TEXT_SECONDARY),
+        ButtonTone::Ghost => (SURFACE, CONTROL_BG, TEXT_SECONDARY),
         ButtonTone::Danger => (RED, Color32::from_rgb(252, 138, 138), Color32::from_rgb(28, 8, 8)),
     };
 
     let fill = if !enabled {
-        with_alpha(CONTROL_BG, 110)
+        blend_over(SURFACE, CONTROL_BG, 0.45)
     } else {
         let c = lerp_color(base_bg, hover_bg, hover_t);
-        lerp_color(c, Color32::BLACK, press_t * 0.09)
+        lerp_color(c, Color32::BLACK, press_t * 0.08)
     };
     let fg = if !enabled {
         TEXT_TERTIARY
@@ -555,7 +647,8 @@ pub fn ios_button(
     };
 
     let painter = ui.painter();
-    if fill.a() > 0 {
+    let should_fill = !matches!(tone, ButtonTone::Ghost) || hover_t > 0.02 || press_t > 0.02;
+    if should_fill {
         painter.rect_filled(draw_rect, CornerRadius::same(radius), fill);
     }
     painter.text(draw_rect.center(), Align2::CENTER_CENTER, label, font, fg);
@@ -575,13 +668,14 @@ pub fn ios_toggle(ui: &mut Ui, springs: &mut SpringBank, id_salt: impl std::hash
         *on = !*on;
     }
 
-    let t = springs.animate(ui.ctx(), id.with("pos"), if *on { 1.0 } else { 0.0 }, 0.80, 0.22);
+    let t = springs.animate(ui.ctx(), id.with("pos"), if *on { 1.0 } else { 0.0 }, 0.85, 0.20);
+    let pressed = response.is_pointer_button_down_on();
     let press = springs.animate(
         ui.ctx(),
         id.with("press"),
-        if response.is_pointer_button_down_on() { 1.0 } else { 0.0 },
-        0.95,
-        0.12,
+        if pressed { 1.0 } else { 0.0 },
+        1.0,
+        if pressed { 0.08 } else { 0.14 },
     );
 
     let track_bg = lerp_color(Color32::from_rgb(38, 49, 74), ACCENT, t);
@@ -589,7 +683,7 @@ pub fn ios_toggle(ui: &mut Ui, springs: &mut SpringBank, id_salt: impl std::hash
     painter.rect_filled(rect, CornerRadius::same(11), track_bg);
 
     let knob_h = rect.height() - 4.0;
-    let knob_w = knob_h + 4.0 * press;
+    let knob_w = knob_h + 3.5 * press;
     let travel = (rect.width() - 4.0 - knob_w).max(0.0);
     let left = rect.left() + 2.0 + travel * t.clamp(0.0, 1.0);
     let knob_rect = Rect::from_min_size(Pos2::new(left, rect.top() + 2.0), Vec2::new(knob_w, knob_h));
@@ -597,7 +691,7 @@ pub fn ios_toggle(ui: &mut Ui, springs: &mut SpringBank, id_salt: impl std::hash
     painter.rect_filled(
         knob_rect.translate(Vec2::new(0.0, 1.0)),
         CornerRadius::same((knob_h * 0.5) as u8),
-        Color32::from_black_alpha(60),
+        Color32::from_black_alpha(55),
     );
     painter.rect_filled(
         knob_rect,
@@ -608,7 +702,7 @@ pub fn ios_toggle(ui: &mut Ui, springs: &mut SpringBank, id_salt: impl std::hash
     changed
 }
 
-/// iOS Segmented Control with spring-gliding active pill.
+/// Critically-damped iOS Segmented Control (`damping 1.0, response 0.20` — crisp, zero wobble).
 pub fn ios_segmented<T: Copy + PartialEq>(
     ui: &mut Ui,
     springs: &mut SpringBank,
@@ -621,15 +715,15 @@ pub fn ios_segmented<T: Copy + PartialEq>(
     }
     let id = ui.make_persistent_id(id_salt);
     let active_idx = options.iter().position(|(v, _)| v == selected).unwrap_or(0);
-    let seg_w = 78.0_f32;
+    let seg_w = 80.0_f32;
     let h = 28.0_f32;
     let total_w = seg_w * options.len() as f32 + 4.0;
 
     let (outer, _) = ui.allocate_exact_size(Vec2::new(total_w, h), Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(outer, CornerRadius::same(8), PILL_BG);
+    painter.rect_filled(outer, CornerRadius::same(8), INPUT_BG);
 
-    let thumb_idx = springs.animate(ui.ctx(), id.with("seg"), active_idx as f32, 0.85, 0.24);
+    let thumb_idx = springs.animate(ui.ctx(), id.with("seg"), active_idx as f32, 1.0, 0.20);
     let thumb_rect = Rect::from_min_size(
         Pos2::new(outer.left() + 2.0 + thumb_idx * seg_w, outer.top() + 2.0),
         Vec2::new(seg_w, h - 4.0),
@@ -652,17 +746,17 @@ pub fn ios_segmented<T: Copy + PartialEq>(
             changed = true;
         }
         let dist = (thumb_idx - idx as f32).abs().clamp(0.0, 1.0);
-        let col = lerp_color(Color32::WHITE, TEXT_SECONDARY, dist);
+        let col = lerp_color(TEXT_PRIMARY, TEXT_SECONDARY, dist);
         painter.text(seg_rect.center(), Align2::CENTER_CENTER, *label, font.clone(), col);
     }
     changed
 }
 
-/// Ultra-slim spring progress bar (2–3px hairline bar that glides smoothly).
+/// Smooth spring progress bar (opaque valid colors, zero overbright white artifacts).
 pub fn ios_progress_bar(ui: &mut Ui, springs: &mut SpringBank, target: f32, busy: bool, width: f32) {
     let id = ui.make_persistent_id("ios_progress_bar");
     let smooth = springs
-        .animate(ui.ctx(), id, target.clamp(0.0, 1.0), 1.0, 0.25)
+        .animate(ui.ctx(), id, target.clamp(0.0, 1.0), 1.0, 0.22)
         .clamp(0.0, 1.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width.max(60.0), 4.0), Sense::hover());
     let painter = ui.painter();
@@ -675,8 +769,8 @@ pub fn ios_progress_bar(ui: &mut Ui, springs: &mut SpringBank, target: f32, busy
         painter.rect_filled(fill_rect, CornerRadius::same(2), base_col);
 
         if busy {
-            let t = (ui.input(|i| i.time) as f32 * 0.9) % 1.0;
-            let sheen_w = (fill_w * 0.35).clamp(24.0, 90.0);
+            let t = (ui.input(|i| i.time) as f32 * 0.85) % 1.0;
+            let sheen_w = (fill_w * 0.35).clamp(24.0, 84.0);
             let sheen_x = fill_rect.left() - sheen_w + (fill_w + sheen_w) * t;
             let sheen_rect = Rect::from_min_size(
                 Pos2::new(sheen_x, fill_rect.top()),
@@ -687,7 +781,7 @@ pub fn ios_progress_bar(ui: &mut Ui, springs: &mut SpringBank, target: f32, busy
                 painter.rect_filled(
                     sheen_rect,
                     CornerRadius::same(2),
-                    with_alpha(Color32::WHITE, 95),
+                    blend_over(base_col, Color32::WHITE, 0.35),
                 );
             }
             ui.ctx().request_repaint();
@@ -712,7 +806,7 @@ mod tests {
 
     #[test]
     fn critically_damped_spring_converges_without_overshoot() {
-        let mut s = Spring::new(0.0, 1.0, 0.25);
+        let mut s = Spring::new(0.0, 1.0, 0.20);
         s.set_target(1.0);
         let mut max_val = 0.0_f32;
         for _ in 0..120 {
@@ -728,7 +822,7 @@ mod tests {
 
     #[test]
     fn interrupted_spring_preserves_momentum_and_reverses_cleanly() {
-        let mut s = Spring::new(0.0, 0.85, 0.28);
+        let mut s = Spring::new(0.0, 0.85, 0.25);
         s.set_target(1.0);
         for _ in 0..5 {
             s.step(1.0 / 60.0);
@@ -759,5 +853,15 @@ mod tests {
         assert_eq!(icon.width, 128);
         assert_eq!(icon.height, 128);
         assert_eq!(icon.rgba.len(), 128 * 128 * 4);
+    }
+
+    #[test]
+    fn palette_colors_have_valid_premultiplied_alpha() {
+        for c in [
+            CANVAS, CHROME, SURFACE, PILL_BG, CONTROL_BG, CONTROL_HOVER, INPUT_BG, HAIRLINE,
+            CARD_STROKE, ACCENT, GREEN, AMBER, RED,
+        ] {
+            assert!(c.r() <= c.a() && c.g() <= c.a() && c.b() <= c.a());
+        }
     }
 }
