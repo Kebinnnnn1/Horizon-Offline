@@ -1,0 +1,14 @@
+# Build outputs and local binaries (never commit game or launcher binaries)
+dist/
+installer/Output/
+installer/payload/
+*.exe
+*.dll
+*.hmod
+*.wasm
+*.zip
+*.tar.xz
+
+# Local environment / OS artifacts
+.DS_Store
+Thumbs.db

@@ -1,0 +1,100 @@
+name: Release Installer
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Installer version (e.g. 0.1.0)"
+        required: false
+        default: "0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-installer:
+    name: Build Windows Installer (Inno Setup)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: version
+        shell: pwsh
+        run: |
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $ver = "${{ github.ref_name }}".TrimStart("v")
+          } elseif ("${{ inputs.version }}") {
+            $ver = "${{ inputs.version }}".TrimStart("v")
+          } else {
+            $ver = "0.1.0"
+          }
+          "value=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Building Horizon-Offline Installer v$ver"
+
+      - name: Validate PowerShell scripts
+        shell: pwsh
+        run: |
+          $errors = @()
+          foreach ($file in Get-ChildItem "scripts\*.ps1") {
+            $parseErrors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$parseErrors) | Out-Null
+            if ($parseErrors -and $parseErrors.Count -gt 0) {
+              $errors += "$($file.Name): $($parseErrors -join '; ')"
+            }
+          }
+          if ($errors.Count -gt 0) {
+            throw ($errors -join "`n")
+          }
+          Write-Host "All PowerShell scripts parsed cleanly."
+
+      - name: Ensure Inno Setup 6 is available
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          if (-not (Test-Path $iscc)) {
+            throw "ISCC.exe not found after installation."
+          }
+          "ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Compile Inno Setup installer
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.version.outputs.value }}"
+          & "$env:ISCC" "/DAppVersion=$ver" "installer\Horizon-Offline.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "ISCC failed with exit code $LASTEXITCODE"
+          }
+
+          $exe = "installer\Output\Horizon-Offline-Setup-$ver.exe"
+          if (-not (Test-Path $exe)) {
+            throw "Expected installer not found: $exe"
+          }
+          $hash = (Get-FileHash -Algorithm SHA256 -Path $exe).Hash.ToLowerInvariant()
+          "$hash  $(Split-Path -Leaf $exe)" | Set-Content -Path "installer\Output\SHA256SUMS.txt" -Encoding ASCII
+          Get-Content "installer\Output\SHA256SUMS.txt"
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Horizon-Offline-Setup-${{ steps.version.outputs.value }}
+          path: |
+            installer/Output/Horizon-Offline-Setup-${{ steps.version.outputs.value }}.exe
+            installer/Output/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            installer/Output/Horizon-Offline-Setup-${{ steps.version.outputs.value }}.exe
+            installer/Output/SHA256SUMS.txt
