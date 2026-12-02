@@ -40,6 +40,19 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-local-sdk.ps1 -HorizonC
 
 This compiles the prebuilt SDK with Horizon Launcher's pinned Rust GNU toolchain and saves `HORIZON_LAUNCHER_DEVELOPER_SDK` automatically.
 
+### Fetch Official Vanilla Minecraft Versions (Mojang Piston Meta)
+Pull any official Minecraft release or snapshot directly from Mojang's official endpoints (`piston-meta.mojang.com` and `resources.download.minecraft.net`), with SHA-1 verification and parallel resumable downloads:
+
+```powershell
+# List recent releases (or -Type snapshot / -Type all)
+powershell -ExecutionPolicy Bypass -File .\scripts\fetch-minecraft.ps1 -ListVersions
+
+# Download a specific version (client JAR, optional server JAR, Windows libraries, and assets)
+powershell -ExecutionPolicy Bypass -File .\scripts\fetch-minecraft.ps1 -Version 26.3 -IncludeServer -OutDir "$env:APPDATA\horizon-launcher\minecraft"
+```
+
+Useful flags: `-IncludeServer` (also downloads `server.jar`), `-NoAssets` (skip `assets/objects`), `-Jobs 12` (parallel download workers).
+
 ### Launch Offline
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\launch-offline.ps1
@@ -78,6 +91,7 @@ To bundle a local payload folder (e.g., `horizon-launcher.exe`) into a private i
 installer/Horizon-Offline.iss   # Inno Setup 6 installer definition
 scripts/setup-offline.ps1       # Configures dev_offline, offline name, SDK env var, and migration
 scripts/build-local-sdk.ps1     # Builds a local offline developer SDK from a Horizon checkout
+scripts/fetch-minecraft.ps1     # Pulls official Minecraft versions & assets from Mojang Piston Meta
 scripts/launch-offline.ps1      # Launches Horizon Launcher in offline mode
 ```
 
