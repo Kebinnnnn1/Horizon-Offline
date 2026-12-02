@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, FontId, Id, Layout, Margin, Pos2, Rect, RichText,
+    self, Align, Color32, CornerRadius, CursorIcon, Id, Layout, Margin, Pos2, Rect, RichText,
     Sense, Stroke, TextureHandle, Vec2, ViewportCommand,
 };
 use horizon::{
@@ -26,12 +26,12 @@ use mojang::{
     download_minecraft_version, fetch_manifest,
 };
 use ui_kit::{
-    ACCENT_SOFT, AMBER, ButtonTone, GREEN, HAIRLINE, PLATE, PLATE_SELECTED, RED, SIDEBAR_BG,
-    SpringBank, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY, compact_path,
-    configure_theme_and_fonts, frameless_window_controls, glass_plate, hairline_divider,
-    handle_frameless_resize, horizon_window_icon, ios_button, ios_progress_bar, ios_segmented,
-    ios_toggle, lerp_color, load_horizon_logo_texture, paint_horizon_backdrop, pill_badge,
-    section_caption,
+    ACCENT, AMBER, ButtonTone, CANVAS, CHROME, CONTROL_BG, CONTROL_HOVER, GREEN, HAIRLINE,
+    PILL_BG, RED, RailIcon, SpringBank, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY, compact_path,
+    configure_theme_and_fonts, grouped_card, hairline_divider, handle_frameless_resize,
+    horizon_window_icon, ios_button, ios_progress_bar, ios_segmented, ios_toggle, lerp_color,
+    load_horizon_logo_texture, paint_rail_icon, paint_spinner, pill_badge, pill_chip,
+    section_caption, surface_card, window_ctrl_btn, with_alpha,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43,12 +43,20 @@ enum Tab {
 }
 
 impl Tab {
-    const ALL: [(Tab, &'static str); 4] = [
-        (Tab::Play, "Play"),
-        (Tab::Versions, "Versions"),
-        (Tab::Mods, "Mods"),
-        (Tab::Settings, "Settings"),
+    const TOP_RAIL: [(Tab, RailIcon, &'static str); 3] = [
+        (Tab::Play, RailIcon::Play, "Play"),
+        (Tab::Versions, RailIcon::Versions, "Versions"),
+        (Tab::Mods, RailIcon::Mods, "Mods"),
     ];
+
+    fn breadcrumb(self) -> &'static str {
+        match self {
+            Tab::Play => "Play Offline",
+            Tab::Versions => "Versions",
+            Tab::Mods => "Mods",
+            Tab::Settings => "Settings",
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -75,7 +83,7 @@ impl Default for SharedWorker {
     fn default() -> Self {
         Self {
             busy: false,
-            status: "Ready · Offline mode".to_owned(),
+            status: "Ready offline".to_owned(),
             progress: 0.0,
             logs: Vec::new(),
             manifest: None,
@@ -177,7 +185,7 @@ impl HorizonOfflineApp {
         if let Ok(mut g) = self.shared.lock() {
             g.busy = true;
             g.progress = 0.25;
-            g.status = "Configuring Windows Firewall for Horizon LAN...".to_owned();
+            g.status = "Configuring LAN firewall...".to_owned();
         }
         let shared = Arc::clone(&self.shared);
         let app_dir = exe_dir();
@@ -197,11 +205,11 @@ impl HorizonOfflineApp {
                 g.lan_ip = ip;
                 match res {
                     Ok(()) => {
-                        g.status = "Windows Firewall updated · LAN hosting & discovery allowed".to_owned();
+                        g.status = "LAN firewall allowed".to_owned();
                         g.progress = 1.0;
                     }
                     Err(err) => {
-                        g.status = format!("Firewall setup failed: {err}");
+                        g.status = format!("Firewall failed: {err}");
                         g.progress = 0.0;
                         g.logs.push(format!("[ERROR] {err}"));
                     }
@@ -262,7 +270,7 @@ impl HorizonOfflineApp {
         let shared = Arc::clone(&self.shared);
         thread::spawn(move || {
             if !silent {
-                Self::set_status(&shared, "Fetching Mojang Piston Meta manifest...", Some(0.15));
+                Self::set_status(&shared, "Fetching Mojang manifest...", Some(0.15));
                 ctx.request_repaint();
             }
             match fetch_manifest() {
@@ -271,7 +279,7 @@ impl HorizonOfflineApp {
                     if let Ok(mut g) = shared.lock() {
                         g.manifest = Some(manifest);
                         if !silent {
-                            g.status = format!("Mojang manifest synced (latest: {latest})");
+                            g.status = format!("Manifest synced ({latest})");
                             g.progress = 1.0;
                         }
                     }
@@ -279,7 +287,7 @@ impl HorizonOfflineApp {
                 Err(err) => {
                     Self::push_log(&shared, format!("[WARN] {err}"));
                     if !silent {
-                        Self::set_status(&shared, format!("Manifest fetch failed: {err}"), Some(0.0));
+                        Self::set_status(&shared, format!("Manifest failed: {err}"), Some(0.0));
                     }
                 }
             }
@@ -296,7 +304,7 @@ impl HorizonOfflineApp {
         if let Ok(mut g) = self.shared.lock() {
             g.busy = true;
             g.progress = 0.02;
-            g.status = format!("Syncing official Minecraft {version_id}...");
+            g.status = format!("Syncing Minecraft {version_id}...");
         }
 
         let shared = Arc::clone(&self.shared);
@@ -321,7 +329,7 @@ impl HorizonOfflineApp {
             };
             let on_progress = |stage: &str, done: usize, total: usize| {
                 let frac = if total > 0 { done as f32 / total as f32 } else { 0.0 };
-                Self::set_status(&shared, format!("Minecraft {version_id} · {stage}"), Some(frac));
+                Self::set_status(&shared, format!("MC {version_id} · {stage}"), Some(frac));
                 ctx.request_repaint();
             };
             let on_log = |line: &str| {
@@ -344,7 +352,7 @@ impl HorizonOfflineApp {
                 g.needs_refresh = true;
                 match res {
                     Ok(_) => {
-                        g.status = format!("Minecraft {version_id} verified & ready");
+                        g.status = format!("Minecraft {version_id} ready");
                         g.progress = 1.0;
                     }
                     Err(err) if err == "Cancelled" => {
@@ -373,7 +381,7 @@ impl HorizonOfflineApp {
         if let Ok(mut g) = self.shared.lock() {
             g.busy = true;
             g.progress = 0.02;
-            g.status = "Downloading Horizon Rust engine...".to_owned();
+            g.status = "Downloading Horizon engine...".to_owned();
         }
 
         let shared = Arc::clone(&self.shared);
@@ -396,7 +404,7 @@ impl HorizonOfflineApp {
                 g.needs_refresh = true;
                 match res {
                     Ok(_) => {
-                        g.status = "Horizon Rust engine ready".to_owned();
+                        g.status = "Horizon engine ready".to_owned();
                         g.progress = 1.0;
                     }
                     Err(err) if err == "Cancelled" => {
@@ -424,7 +432,7 @@ impl HorizonOfflineApp {
         if let Ok(mut g) = self.shared.lock() {
             g.busy = true;
             g.progress = 0.02;
-            g.status = "Downloading official Java 25 runtime...".to_owned();
+            g.status = "Downloading Java 25...".to_owned();
         }
 
         let shared = Arc::clone(&self.shared);
@@ -458,7 +466,7 @@ impl HorizonOfflineApp {
                 match res {
                     Ok(java_dir) => {
                         g.last_java_home = Some(java_dir);
-                        g.status = "Java 25 runtime ready".to_owned();
+                        g.status = "Java 25 ready".to_owned();
                         g.progress = 1.0;
                     }
                     Err(err) if err == "Cancelled" => {
@@ -481,11 +489,7 @@ impl HorizonOfflineApp {
             return;
         }
         let Some(build) = self.current_build().cloned() else {
-            Self::set_status(
-                &self.shared,
-                "No Horizon build found · click Download Engine first",
-                Some(0.0),
-            );
+            Self::set_status(&self.shared, "Download Horizon engine first", Some(0.0));
             return;
         };
         let ver = self.active_mc_version();
@@ -503,7 +507,7 @@ impl HorizonOfflineApp {
         if let Ok(mut g) = self.shared.lock() {
             g.busy = true;
             g.progress = 0.02;
-            g.status = "Verifying Mojang files, Java 25 & preparing resources...".to_owned();
+            g.status = "Preparing Horizon resources...".to_owned();
         }
 
         let shared = Arc::clone(&self.shared);
@@ -541,7 +545,7 @@ impl HorizonOfflineApp {
                             g.last_java_home = Some(jh);
                         }
                         g.last_prepared_dir = Some(out_dir);
-                        g.status = "Horizon resources prepared · ready to play offline!".to_owned();
+                        g.status = "Ready offline".to_owned();
                         g.progress = 1.0;
                     }
                     Err(err) if err == "Cancelled" => {
@@ -562,16 +566,12 @@ impl HorizonOfflineApp {
     fn launch_game(&mut self) {
         self.save_current_settings();
         let Some(build) = self.current_build().cloned() else {
-            Self::set_status(&self.shared, "No Horizon build found · download engine first", Some(0.0));
+            Self::set_status(&self.shared, "Download Horizon engine first", Some(0.0));
             return;
         };
         let res = self.effective_resources_dir();
         if res.is_none() {
-            Self::set_status(
-                &self.shared,
-                "Resources not prepared yet · click Prepare once",
-                Some(0.0),
-            );
+            Self::set_status(&self.shared, "Click Setup & Prepare first", Some(0.0));
             return;
         }
         let game_dir = PathBuf::from(&self.settings.game_dir);
@@ -590,11 +590,7 @@ impl HorizonOfflineApp {
                     &self.shared,
                     format!("[LAUNCH] Started {} offline as {name}", build.client_exe.display()),
                 );
-                Self::set_status(
-                    &self.shared,
-                    format!("Launched {} offline as {name}", build.label),
-                    Some(1.0),
-                );
+                Self::set_status(&self.shared, format!("Playing offline as {name}"), Some(1.0));
             }
             Err(err) => {
                 Self::push_log(&self.shared, format!("[ERROR] {err}"));
@@ -603,7 +599,7 @@ impl HorizonOfflineApp {
         }
     }
 
-    // ── Play Tab (Official Horizon Launcher `play.png` layout — zero outlines!) ──
+    // ── Play Tab (Presentia Header + Profile Bar + Midnight Environment Card) ──
 
     fn ui_play_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, busy: bool) {
         let engine_path = self.current_build().map(|b| b.root.clone());
@@ -618,95 +614,32 @@ impl HorizonOfflineApp {
         let game_dir = PathBuf::from(&self.settings.game_dir);
         let ready_to_play = has_engine && has_res;
 
-        ui.add_space(6.0);
-
-        // Eyebrow status line (mirrors `Minecraft 26.3 · Needs preparing` in play.png)
-        let state_label = if ready_to_play {
-            "Ready offline"
-        } else if !has_engine {
-            "Engine needed"
-        } else {
-            "Needs preparing"
-        };
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(format!("Minecraft {ver}  ·  {state_label}"))
-                    .size(12.0)
-                    .color(if ready_to_play { TEXT_SECONDARY } else { AMBER }),
-            );
-        });
-        ui.add_space(2.0);
-
-        // Display Wordmark
-        ui.label(RichText::new("Horizon").size(38.0).strong().color(TEXT_PRIMARY));
-        ui.add_space(4.0);
-
-        // Subtitle
-        ui.label(
-            RichText::new(
-                "Offline Rust launcher for Minecraft: Java Edition · pulls official Mojang endpoints directly.",
-            )
-            .size(13.0)
-            .color(TEXT_SECONDARY),
-        );
-        ui.add_space(16.0);
-
-        // Borderless Action Bar (Username + Build picker on left, big Horizon Violet CTA on right)
-        let avail_w = ui.available_width();
         let mut do_launch = false;
         let mut do_prepare = false;
         let mut do_engine = false;
-        let mut do_refresh = false;
 
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+        // Presentia-style Page Header Row: bold title + 1-line subtitle on left, luminous pill CTA on right
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Play Horizon").size(27.0).strong().color(TEXT_PRIMARY));
+                ui.add_space(2.0);
+                let sub = if ready_to_play {
+                    format!("Minecraft {ver} is prepared locally. Launch offline anytime with zero login.")
+                } else {
+                    format!("Auto-pulls official Mojang {ver} files & Java 25 once, then runs completely offline.")
+                };
+                ui.label(RichText::new(sub).size(12.5).color(TEXT_SECONDARY));
+            });
 
-            // Compact borderless username field
-            ui.add(
-                egui::TextEdit::singleline(&mut self.settings.username)
-                    .desired_width(142.0)
-                    .hint_text("Offline username"),
-            );
-
-            // Compact borderless build dropdown
-            let selected_label = self
-                .current_build()
-                .map(|b| b.label.clone())
-                .unwrap_or_else(|| "No engine found".to_owned());
-            egui::ComboBox::from_id_salt("horizon_build_combo")
-                .width(175.0)
-                .selected_text(selected_label)
-                .show_ui(ui, |ui| {
-                    for (idx, b) in self.builds.iter().enumerate() {
-                        ui.selectable_value(&mut self.selected_build, idx, &b.label);
-                    }
-                });
-
-            if ios_button(
-                ui,
-                &mut self.springs,
-                "refresh_builds_btn",
-                "↻",
-                ButtonTone::Subtle,
-                Vec2::new(30.0, 28.0),
-                !busy,
-            )
-            .on_hover_text("Rescan Horizon builds")
-            .clicked()
-            {
-                do_refresh = true;
-            }
-
-            // Right-aligned signature Horizon Violet Play / Prepare CTA
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ready_to_play {
                     if ios_button(
                         ui,
                         &mut self.springs,
                         "cta_play",
-                        "Play",
-                        ButtonTone::PrimaryViolet,
-                        Vec2::new(118.0, 38.0),
+                        "▶  Play Offline",
+                        ButtonTone::PrimaryPill,
+                        Vec2::new(142.0, 38.0),
                         !busy,
                     )
                     .clicked()
@@ -719,8 +652,8 @@ impl HorizonOfflineApp {
                         &mut self.springs,
                         "cta_dl_eng",
                         "Download Engine",
-                        ButtonTone::PrimaryViolet,
-                        Vec2::new(146.0, 38.0),
+                        ButtonTone::PrimaryPill,
+                        Vec2::new(152.0, 38.0),
                         !busy,
                     )
                     .clicked()
@@ -731,12 +664,12 @@ impl HorizonOfflineApp {
                     ui,
                     &mut self.springs,
                     "cta_prep_now",
-                    "Prepare",
-                    ButtonTone::PrimaryViolet,
-                    Vec2::new(118.0, 38.0),
+                    "Setup & Prepare",
+                    ButtonTone::PrimaryPill,
+                    Vec2::new(150.0, 38.0),
                     !busy,
                 )
-                .on_hover_text("Auto-downloads Vanilla MC, libraries & Java 25, then prepares Horizon")
+                .on_hover_text("Auto-syncs official Mojang files, Java 25 & prepares Horizon")
                 .clicked()
                 {
                     do_prepare = true;
@@ -744,20 +677,60 @@ impl HorizonOfflineApp {
             });
         });
 
-        if do_refresh {
-            self.refresh_builds();
-        }
-        if do_launch {
-            self.launch_game();
-        } else if do_engine {
-            self.spawn_download_engine(ctx.clone());
-        } else if do_prepare {
-            self.spawn_prepare_resources(ctx.clone());
-        }
+        ui.add_space(14.0);
 
-        ui.add_space(18.0);
+        // Compact Profile & Build Card
+        let mut do_refresh = false;
+        surface_card().show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(10.0, 8.0);
 
-        // Open, borderless hairline-divided status rows (just like play.png's Resources / Minecraft folder rows!)
+                ui.label(RichText::new("Username").size(12.5).color(TEXT_SECONDARY));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.settings.username)
+                        .desired_width(148.0)
+                        .hint_text("Player"),
+                );
+
+                ui.add_space(6.0);
+                ui.label(RichText::new("Engine").size(12.5).color(TEXT_SECONDARY));
+                let selected_label = self
+                    .current_build()
+                    .map(|b| b.label.clone())
+                    .unwrap_or_else(|| "Not installed".to_owned());
+                egui::ComboBox::from_id_salt("horizon_build_combo")
+                    .width(190.0)
+                    .selected_text(selected_label)
+                    .show_ui(ui, |ui| {
+                        for (idx, b) in self.builds.iter().enumerate() {
+                            ui.selectable_value(&mut self.selected_build, idx, &b.label);
+                        }
+                    });
+                if ios_button(
+                    ui,
+                    &mut self.springs,
+                    "refresh_builds_btn",
+                    "↻",
+                    ButtonTone::Subtle,
+                    Vec2::new(28.0, 26.0),
+                    !busy,
+                )
+                .on_hover_text("Rescan Horizon builds")
+                .clicked()
+                {
+                    do_refresh = true;
+                }
+
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    pill_badge(ui, &format!("MC {ver}"), ACCENT);
+                });
+            });
+        });
+
+        ui.add_space(12.0);
+        section_caption(ui, "Environment & LAN");
+
+        // Grouped Midnight Card for Environment & LAN (matches Presentia's clean rounded card container!)
         let (lan_fw_ok, lan_ip) = self
             .shared
             .lock()
@@ -769,166 +742,170 @@ impl HorizonOfflineApp {
         let mut act_java = false;
         let mut act_prepare = false;
         let mut act_lan = false;
-        let path_chars = ((avail_w - 300.0) / 6.8).clamp(24.0, 62.0) as usize;
+        let path_chars = ((ui.available_width() - 320.0) / 6.8).clamp(24.0, 62.0) as usize;
 
-        hairline_divider(ui);
-
-        // 1. Resources
-        let res_detail = res_dir
-            .as_ref()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| format!("Not prepared · auto-syncs Mojang {ver} & Java 25"));
-        horizon_row(
-            ui,
-            &mut self.springs,
-            "row_res",
-            has_res,
-            "Resources",
-            &res_detail,
-            path_chars,
-            res_dir.as_deref(),
-            if has_res { "Rebuild" } else { "Prepare" },
-            if has_res { ButtonTone::Ghost } else { ButtonTone::Subtle },
-            !busy && has_engine,
-            &self.shared,
-            &mut act_prepare,
-        );
-        hairline_divider(ui);
-
-        // 2. Official Vanilla Minecraft
-        let mc_detail = if has_mc {
-            mc_dir.to_string_lossy().into_owned()
-        } else {
-            format!("Not downloaded · pulls official {ver} from Mojang")
-        };
-        horizon_row(
-            ui,
-            &mut self.springs,
-            "row_mc",
-            has_mc,
-            &format!("Minecraft {ver}"),
-            &mc_detail,
-            path_chars,
-            Some(mc_dir.as_path()),
-            if has_mc { "Verify" } else { "Download" },
-            ButtonTone::Ghost,
-            !busy,
-            &self.shared,
-            &mut act_vanilla,
-        );
-        hairline_divider(ui);
-
-        // 3. Java 25 Runtime
-        let java_detail = java_home
-            .as_ref()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Missing · installs Mojang Java 25 automatically".to_owned());
-        horizon_row(
-            ui,
-            &mut self.springs,
-            "row_java",
-            has_java,
-            "Java 25",
-            &java_detail,
-            path_chars,
-            java_home.as_deref(),
-            if has_java { "Reinstall" } else { "Install" },
-            ButtonTone::Ghost,
-            !busy,
-            &self.shared,
-            &mut act_java,
-        );
-        hairline_divider(ui);
-
-        // 4. Horizon Engine
-        let engine_detail = self
-            .current_build()
-            .map(|b| b.root.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Not installed".to_owned());
-        horizon_row(
-            ui,
-            &mut self.springs,
-            "row_engine",
-            has_engine,
-            "Horizon engine",
-            &engine_detail,
-            path_chars,
-            engine_path.as_deref(),
-            if has_engine { "Update" } else { "Download" },
-            if has_engine { ButtonTone::Ghost } else { ButtonTone::Subtle },
-            !busy,
-            &self.shared,
-            &mut act_engine,
-        );
-        hairline_divider(ui);
-
-        // 5. Game Folder
-        let game_detail = game_dir.to_string_lossy().into_owned();
-        let mut _noop = false;
-        horizon_row(
-            ui,
-            &mut self.springs,
-            "row_game",
-            true,
-            "Game folder",
-            &game_detail,
-            path_chars,
-            Some(game_dir.as_path()),
-            "",
-            ButtonTone::Ghost,
-            false,
-            &self.shared,
-            &mut _noop,
-        );
-        hairline_divider(ui);
-
-        // 6. LAN Multiplayer & Firewall
-        ui.add_space(7.0);
-        ui.horizontal(|ui| {
-            let dot_col = if lan_fw_ok { GREEN } else { AMBER };
-            ui.label(RichText::new("●").size(8.5).color(dot_col));
-            ui.add_sized(
-                [112.0, 22.0],
-                egui::Label::new(RichText::new("LAN & Firewall").size(13.0).color(TEXT_PRIMARY)),
+        grouped_card().show(ui, |ui| {
+            // 1. Prepared Resources
+            let res_detail = res_dir
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| format!("Not prepared · auto-syncs Mojang {ver} & Java 25"));
+            env_row(
+                ui,
+                &mut self.springs,
+                "row_res",
+                has_res,
+                "Resources",
+                &res_detail,
+                path_chars,
+                res_dir.as_deref(),
+                if has_res { "Rebuild" } else { "Prepare" },
+                if has_res { ButtonTone::Ghost } else { ButtonTone::Subtle },
+                !busy && has_engine,
+                &self.shared,
+                &mut act_prepare,
             );
-            let lan_summary = match (&lan_ip, lan_fw_ok) {
-                (Some(ip), true) => format!("Allowed · {ip}"),
-                (Some(ip), false) => format!("Blocked · {ip}"),
-                (None, true) => "Allowed (UDP 4445 + TCP)".to_owned(),
-                (None, false) => "Firewall rules not set".to_owned(),
+            hairline_divider(ui);
+
+            // 2. Vanilla Minecraft
+            let mc_detail = if has_mc {
+                mc_dir.to_string_lossy().into_owned()
+            } else {
+                format!("Will pull official {ver} from Mojang CDN")
             };
-            ui.label(RichText::new(lan_summary).size(12.0).color(TEXT_SECONDARY));
+            env_row(
+                ui,
+                &mut self.springs,
+                "row_mc",
+                has_mc,
+                &format!("Minecraft {ver}"),
+                &mc_detail,
+                path_chars,
+                Some(mc_dir.as_path()),
+                if has_mc { "Verify" } else { "Download" },
+                ButtonTone::Ghost,
+                !busy,
+                &self.shared,
+                &mut act_vanilla,
+            );
+            hairline_divider(ui);
 
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let (lbl, tone) = if lan_fw_ok {
-                    ("Re-apply", ButtonTone::Ghost)
-                } else {
-                    ("Allow LAN", ButtonTone::Subtle)
+            // 3. Java 25
+            let java_detail = java_home
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "Auto-installs Mojang Java 25 on Prepare".to_owned());
+            env_row(
+                ui,
+                &mut self.springs,
+                "row_java",
+                has_java,
+                "Java 25",
+                &java_detail,
+                path_chars,
+                java_home.as_deref(),
+                if has_java { "Reinstall" } else { "Install" },
+                ButtonTone::Ghost,
+                !busy,
+                &self.shared,
+                &mut act_java,
+            );
+            hairline_divider(ui);
+
+            // 4. Horizon Engine
+            let engine_detail = self
+                .current_build()
+                .map(|b| b.root.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "Not installed".to_owned());
+            env_row(
+                ui,
+                &mut self.springs,
+                "row_engine",
+                has_engine,
+                "Horizon engine",
+                &engine_detail,
+                path_chars,
+                engine_path.as_deref(),
+                if has_engine { "Update" } else { "Download" },
+                if has_engine { ButtonTone::Ghost } else { ButtonTone::Subtle },
+                !busy,
+                &self.shared,
+                &mut act_engine,
+            );
+            hairline_divider(ui);
+
+            // 5. Game Folder
+            let game_detail = game_dir.to_string_lossy().into_owned();
+            let mut _noop = false;
+            env_row(
+                ui,
+                &mut self.springs,
+                "row_game",
+                true,
+                "Game folder",
+                &game_detail,
+                path_chars,
+                Some(game_dir.as_path()),
+                "",
+                ButtonTone::Ghost,
+                false,
+                &self.shared,
+                &mut _noop,
+            );
+            hairline_divider(ui);
+
+            // 6. LAN & Firewall
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let dot_col = if lan_fw_ok { GREEN } else { AMBER };
+                ui.label(RichText::new("●").size(8.5).color(dot_col));
+                ui.add_sized(
+                    [110.0, 22.0],
+                    egui::Label::new(RichText::new("LAN & Firewall").size(12.5).strong().color(TEXT_PRIMARY)),
+                );
+                let lan_summary = match (&lan_ip, lan_fw_ok) {
+                    (Some(ip), true) => format!("Allowed · {ip}"),
+                    (Some(ip), false) => format!("Firewall not set · {ip}"),
+                    (None, true) => "Allowed (UDP 4445 + TCP)".to_owned(),
+                    (None, false) => "Firewall rules not configured".to_owned(),
                 };
-                if ios_button(ui, &mut self.springs, "row_lan_fw", lbl, tone, Vec2::new(72.0, 26.0), !busy).clicked() {
-                    act_lan = true;
-                }
-                if let Some(ip) = lan_ip
-                    && ios_button(ui, &mut self.springs, "row_lan_copy", "Copy IP", ButtonTone::Ghost, Vec2::new(60.0, 26.0), true)
-                        .on_hover_text(format!("Copy {ip} for Direct Connection (<IP>:<port>)"))
-                        .clicked()
-                {
-                    ctx.copy_text(ip.clone());
-                    Self::set_status(&self.shared, format!("Copied LAN IP {ip}"), None);
-                }
-            });
-        });
-        ui.add_space(7.0);
-        hairline_divider(ui);
+                ui.label(RichText::new(lan_summary).size(12.0).color(TEXT_SECONDARY));
 
-        if act_engine {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let (lbl, tone) = if lan_fw_ok {
+                        ("Re-apply", ButtonTone::Ghost)
+                    } else {
+                        ("Allow LAN", ButtonTone::Subtle)
+                    };
+                    if ios_button(ui, &mut self.springs, "row_lan_fw", lbl, tone, Vec2::new(72.0, 24.0), !busy).clicked() {
+                        act_lan = true;
+                    }
+                    if let Some(ip) = lan_ip
+                        && ios_button(ui, &mut self.springs, "row_lan_copy", "Copy IP", ButtonTone::Ghost, Vec2::new(60.0, 24.0), true)
+                            .on_hover_text(format!("Copy {ip} for Direct Connection (<IP>:<port>)"))
+                            .clicked()
+                    {
+                        ctx.copy_text(ip.clone());
+                        Self::set_status(&self.shared, format!("Copied LAN IP {ip}"), None);
+                    }
+                });
+            });
+            ui.add_space(6.0);
+        });
+
+        if do_refresh {
+            self.refresh_builds();
+        }
+        if do_launch {
+            self.launch_game();
+        } else if do_engine || act_engine {
             self.spawn_download_engine(ctx.clone());
+        } else if do_prepare || act_prepare {
+            self.spawn_prepare_resources(ctx.clone());
         } else if act_vanilla {
             self.spawn_download_version(ctx.clone(), ver);
         } else if act_java {
             self.spawn_download_java(ctx.clone());
-        } else if act_prepare {
-            self.spawn_prepare_resources(ctx.clone());
         } else if act_lan {
             self.spawn_allow_lan_firewall(ctx.clone());
         }
@@ -938,48 +915,65 @@ impl HorizonOfflineApp {
 
     fn ui_versions_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, busy: bool) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Versions").size(26.0).strong().color(TEXT_PRIMARY));
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Minecraft versions").size(27.0).strong().color(TEXT_PRIMARY));
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new("Pull official client, server, libraries & assets straight from Mojang's Piston Meta CDN.")
+                        .size(12.5)
+                        .color(TEXT_SECONDARY),
+                );
+            });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ios_button(ui, &mut self.springs, "ver_refresh", "Refresh", ButtonTone::Subtle, Vec2::new(76.0, 28.0), !busy).clicked() {
+                if ios_button(ui, &mut self.springs, "ver_refresh", "↻  Refresh", ButtonTone::PrimaryPill, Vec2::new(108.0, 36.0), !busy).clicked() {
                     self.spawn_manifest_fetch(ctx.clone(), false);
                 }
             });
         });
-        ui.add_space(10.0);
+        ui.add_space(14.0);
 
-        ui.horizontal_wrapped(|ui| {
-            ios_segmented(
-                ui,
-                &mut self.springs,
-                "ver_filter_seg",
-                &mut self.version_filter,
-                &[
-                    (VersionFilter::Release, "Releases"),
-                    (VersionFilter::Snapshot, "Snapshots"),
-                    (VersionFilter::All, "All"),
-                ],
-            );
-            ui.add_space(6.0);
-            ui.add(
-                egui::TextEdit::singleline(&mut self.version_search)
-                    .desired_width(140.0)
-                    .hint_text("Search e.g. 26.3"),
-            );
-            ui.add_space(8.0);
-            ui.label(RichText::new("Server").size(12.0).color(TEXT_SECONDARY));
-            ios_toggle(ui, &mut self.springs, "ver_inc_srv", &mut self.settings.include_server);
-            ui.add_space(4.0);
-            ui.label(RichText::new("Assets").size(12.0).color(TEXT_SECONDARY));
-            ios_toggle(ui, &mut self.springs, "ver_inc_assets", &mut self.settings.include_assets);
+        surface_card().show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ios_segmented(
+                    ui,
+                    &mut self.springs,
+                    "ver_filter_seg",
+                    &mut self.version_filter,
+                    &[
+                        (VersionFilter::Release, "Releases"),
+                        (VersionFilter::Snapshot, "Snapshots"),
+                        (VersionFilter::All, "All"),
+                    ],
+                );
+                ui.add_space(6.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.version_search)
+                        .desired_width(142.0)
+                        .hint_text("Search e.g. 26.3"),
+                );
+                ui.add_space(8.0);
+                ui.label(RichText::new("Server").size(12.0).color(TEXT_SECONDARY));
+                ios_toggle(ui, &mut self.springs, "ver_inc_srv", &mut self.settings.include_server);
+                ui.add_space(4.0);
+                ui.label(RichText::new("Assets").size(12.0).color(TEXT_SECONDARY));
+                ios_toggle(ui, &mut self.springs, "ver_inc_assets", &mut self.settings.include_assets);
+            });
         });
-
-        ui.add_space(12.0);
-        hairline_divider(ui);
+        ui.add_space(10.0);
 
         let manifest = self.shared.lock().ok().and_then(|g| g.manifest.clone());
         let Some(manifest) = manifest else {
-            ui.add_space(12.0);
-            ui.label(RichText::new("Loading Mojang Piston Meta manifest...").color(TEXT_SECONDARY));
+            // Matches Presentia's centered loading card with spinner!
+            surface_card().show(ui, |ui| {
+                ui.add_space(28.0);
+                ui.vertical_centered(|ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+                    paint_spinner(ui, r.center(), 9.0, ACCENT);
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Loading Mojang Piston Meta manifest...").size(12.5).color(TEXT_SECONDARY));
+                });
+                ui.add_space(28.0);
+            });
             return;
         };
 
@@ -987,76 +981,78 @@ impl HorizonOfflineApp {
         let query = self.version_search.trim().to_ascii_lowercase();
         let mut to_download: Option<String> = None;
 
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let filtered: Vec<_> = manifest
-                    .versions
-                    .iter()
-                    .filter(|v| {
-                        let type_ok = match self.version_filter {
-                            VersionFilter::Release => v.kind == "release",
-                            VersionFilter::Snapshot => v.kind == "snapshot",
-                            VersionFilter::All => true,
-                        };
-                        type_ok && (query.is_empty() || v.id.to_ascii_lowercase().contains(&query))
-                    })
-                    .take(140)
-                    .collect();
-
-                for (idx, v) in filtered.iter().enumerate() {
-                    if idx > 0 {
-                        hairline_divider(ui);
-                    }
-                    let installed = mc_dir
-                        .join("versions")
-                        .join(&v.id)
-                        .join(format!("{}.jar", v.id))
-                        .is_file();
-                    let date = v.release_time.get(..10).unwrap_or(&v.release_time);
-
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.add_sized(
-                            [86.0, 22.0],
-                            egui::Label::new(RichText::new(&v.id).size(13.0).strong().color(TEXT_PRIMARY)),
-                        );
-                        if v.id == PINNED_MC_VERSION {
-                            pill_badge(ui, "HORIZON", ACCENT_SOFT);
-                        } else {
-                            ui.label(RichText::new(&v.kind).size(11.5).color(TEXT_TERTIARY));
-                        }
-                        ui.add_space(8.0);
-                        ui.label(RichText::new(date).monospace().size(11.0).color(TEXT_SECONDARY));
-
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let (lbl, tone) = if installed {
-                                ("Verify", ButtonTone::Ghost)
-                            } else {
-                                ("Download", ButtonTone::Subtle)
+        grouped_card().show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let filtered: Vec<_> = manifest
+                        .versions
+                        .iter()
+                        .filter(|v| {
+                            let type_ok = match self.version_filter {
+                                VersionFilter::Release => v.kind == "release",
+                                VersionFilter::Snapshot => v.kind == "snapshot",
+                                VersionFilter::All => true,
                             };
-                            if ios_button(
-                                ui,
-                                &mut self.springs,
-                                ("ver_dl", &v.id),
-                                lbl,
-                                tone,
-                                Vec2::new(76.0, 26.0),
-                                !busy,
-                            )
-                            .clicked()
-                            {
-                                self.settings.mc_version = v.id.clone();
-                                to_download = Some(v.id.clone());
+                            type_ok && (query.is_empty() || v.id.to_ascii_lowercase().contains(&query))
+                        })
+                        .take(140)
+                        .collect();
+
+                    for (idx, v) in filtered.iter().enumerate() {
+                        if idx > 0 {
+                            hairline_divider(ui);
+                        }
+                        let installed = mc_dir
+                            .join("versions")
+                            .join(&v.id)
+                            .join(format!("{}.jar", v.id))
+                            .is_file();
+                        let date = v.release_time.get(..10).unwrap_or(&v.release_time);
+
+                        ui.add_space(5.0);
+                        ui.horizontal(|ui| {
+                            ui.add_sized(
+                                [86.0, 22.0],
+                                egui::Label::new(RichText::new(&v.id).size(13.0).strong().color(TEXT_PRIMARY)),
+                            );
+                            if v.id == PINNED_MC_VERSION {
+                                pill_badge(ui, "HORIZON", ACCENT);
+                            } else {
+                                ui.label(RichText::new(&v.kind).size(11.5).color(TEXT_TERTIARY));
                             }
-                            if installed {
-                                pill_badge(ui, "INSTALLED", GREEN);
-                            }
+                            ui.add_space(8.0);
+                            ui.label(RichText::new(date).monospace().size(11.0).color(TEXT_SECONDARY));
+
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let (lbl, tone) = if installed {
+                                    ("Verify", ButtonTone::Ghost)
+                                } else {
+                                    ("Download", ButtonTone::Subtle)
+                                };
+                                if ios_button(
+                                    ui,
+                                    &mut self.springs,
+                                    ("ver_dl", &v.id),
+                                    lbl,
+                                    tone,
+                                    Vec2::new(76.0, 24.0),
+                                    !busy,
+                                )
+                                .clicked()
+                                {
+                                    self.settings.mc_version = v.id.clone();
+                                    to_download = Some(v.id.clone());
+                                }
+                                if installed {
+                                    pill_badge(ui, "INSTALLED", GREEN);
+                                }
+                            });
                         });
-                    });
-                    ui.add_space(6.0);
-                }
-            });
+                        ui.add_space(5.0);
+                    }
+                });
+        });
 
         if let Some(vid) = to_download {
             self.spawn_download_version(ctx.clone(), vid);
@@ -1067,17 +1063,17 @@ impl HorizonOfflineApp {
 
     fn ui_mods_tab(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Mods").size(26.0).strong().color(TEXT_PRIMARY));
-            ui.add_space(8.0);
-            pill_badge(ui, &format!("{}", self.mods.len()), ACCENT_SOFT);
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Your mods").size(27.0).strong().color(TEXT_PRIMARY));
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new("Toggle installed Horizon .hmod packages or add new ones to your game folder.")
+                        .size(12.5)
+                        .color(TEXT_SECONDARY),
+                );
+            });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ios_button(ui, &mut self.springs, "mods_open", "Open Folder", ButtonTone::Ghost, Vec2::new(86.0, 28.0), true).clicked() {
-                    let dir = PathBuf::from(&self.settings.game_dir).join("horizon-mods");
-                    if let Err(err) = open_folder_in_explorer(&dir) {
-                        Self::set_status(&self.shared, err, None);
-                    }
-                }
-                if ios_button(ui, &mut self.springs, "mods_add", "+ Add .hmod", ButtonTone::PrimaryViolet, Vec2::new(98.0, 28.0), true).clicked() {
+                if ios_button(ui, &mut self.springs, "mods_add", "+ Add .hmod", ButtonTone::PrimaryPill, Vec2::new(120.0, 36.0), true).clicked() {
                     let mut dialog = rfd::FileDialog::new().add_filter("Horizon Mod", &["hmod"]);
                     let mods_dir = PathBuf::from(&self.settings.game_dir).join("horizon-mods");
                     if let Some(start) = closest_existing_dir(&mods_dir) {
@@ -1098,7 +1094,13 @@ impl HorizonOfflineApp {
                         }
                     }
                 }
-                if ios_button(ui, &mut self.springs, "mods_ref", "↻", ButtonTone::Ghost, Vec2::new(28.0, 28.0), true)
+                if ios_button(ui, &mut self.springs, "mods_open", "Open Folder", ButtonTone::Subtle, Vec2::new(90.0, 32.0), true).clicked() {
+                    let dir = PathBuf::from(&self.settings.game_dir).join("horizon-mods");
+                    if let Err(err) = open_folder_in_explorer(&dir) {
+                        Self::set_status(&self.shared, err, None);
+                    }
+                }
+                if ios_button(ui, &mut self.springs, "mods_ref", "↻", ButtonTone::Ghost, Vec2::new(30.0, 32.0), true)
                     .on_hover_text("Rescan mods")
                     .clicked()
                 {
@@ -1106,58 +1108,62 @@ impl HorizonOfflineApp {
                 }
             });
         });
-        ui.add_space(12.0);
-        hairline_divider(ui);
+        ui.add_space(14.0);
 
         let game_dir = PathBuf::from(&self.settings.game_dir);
         let mut toggled: Option<(String, bool)> = None;
 
         if self.mods.is_empty() {
-            ui.add_space(32.0);
-            ui.vertical_centered(|ui| {
-                ui.label(RichText::new("No mods installed yet").size(15.0).strong().color(TEXT_PRIMARY));
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new("Click '+ Add .hmod' or drop files into horizon-mods/ to enable them.")
-                        .size(12.5)
-                        .color(TEXT_SECONDARY),
-                );
+            surface_card().show(ui, |ui| {
+                ui.add_space(34.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(RichText::new("No mods installed yet").size(14.5).strong().color(TEXT_PRIMARY));
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("Click '+ Add .hmod' above or drop files into horizon-mods/ to manage them here.")
+                            .size(12.5)
+                            .color(TEXT_SECONDARY),
+                    );
+                });
+                ui.add_space(34.0);
             });
         } else {
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    for (idx, m) in self.mods.iter().enumerate() {
-                        if idx > 0 {
-                            hairline_divider(ui);
-                        }
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            let mut on = m.enabled;
-                            if ios_toggle(ui, &mut self.springs, ("mod_sw", &m.mod_id), &mut on) {
-                                toggled = Some((m.mod_id.clone(), on));
+            grouped_card().show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for (idx, m) in self.mods.iter().enumerate() {
+                            if idx > 0 {
+                                hairline_divider(ui);
                             }
-                            ui.add_space(10.0);
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new(&m.name).size(13.5).strong().color(TEXT_PRIMARY));
-                                ui.label(
-                                    RichText::new(format!("{} · v{}", m.mod_id, m.version))
-                                        .size(11.5)
-                                        .color(TEXT_SECONDARY),
-                                );
+                            ui.add_space(7.0);
+                            ui.horizontal(|ui| {
+                                let mut on = m.enabled;
+                                if ios_toggle(ui, &mut self.springs, ("mod_sw", &m.mod_id), &mut on) {
+                                    toggled = Some((m.mod_id.clone(), on));
+                                }
+                                ui.add_space(10.0);
+                                ui.vertical(|ui| {
+                                    ui.label(RichText::new(&m.name).size(13.5).strong().color(TEXT_PRIMARY));
+                                    ui.label(
+                                        RichText::new(format!("{} · v{}", m.mod_id, m.version))
+                                            .size(11.5)
+                                            .color(TEXT_SECONDARY),
+                                    );
+                                });
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let kind_col = match m.kind.as_str() {
+                                        "native" => GREEN,
+                                        "wasm" => ACCENT,
+                                        _ => AMBER,
+                                    };
+                                    pill_badge(ui, &m.kind.to_ascii_uppercase(), kind_col);
+                                });
                             });
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let kind_col = match m.kind.as_str() {
-                                    "native" => GREEN,
-                                    "wasm" => ACCENT_SOFT,
-                                    _ => AMBER,
-                                };
-                                pill_badge(ui, &m.kind.to_ascii_uppercase(), kind_col);
-                            });
-                        });
-                        ui.add_space(8.0);
-                    }
-                });
+                            ui.add_space(7.0);
+                        }
+                    });
+            });
         }
 
         if let Some((id, on)) = toggled {
@@ -1170,9 +1176,17 @@ impl HorizonOfflineApp {
 
     fn ui_settings_tab(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Settings").size(26.0).strong().color(TEXT_PRIMARY));
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Settings").size(27.0).strong().color(TEXT_PRIMARY));
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new("Configure game directories, Mojang/engine endpoints, and offline launch flags.")
+                        .size(12.5)
+                        .color(TEXT_SECONDARY),
+                );
+            });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ios_button(ui, &mut self.springs, "settings_save", "Save", ButtonTone::PrimaryViolet, Vec2::new(82.0, 28.0), true).clicked() {
+                if ios_button(ui, &mut self.springs, "settings_save", "Save Settings", ButtonTone::PrimaryPill, Vec2::new(124.0, 36.0), true).clicked() {
                     self.save_current_settings();
                     self.refresh_builds();
                     self.refresh_mods();
@@ -1180,15 +1194,15 @@ impl HorizonOfflineApp {
                 }
             });
         });
-        ui.add_space(8.0);
+        ui.add_space(12.0);
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let input_w = (ui.available_width() - 285.0).clamp(160.0, 460.0);
+                let input_w = (ui.available_width() - 290.0).clamp(160.0, 480.0);
 
                 section_caption(ui, "Directories");
-                glass_plate().show(ui, |ui| {
+                grouped_card().show(ui, |ui| {
                     folder_setting_row(ui, &mut self.springs, "Game folder", &mut self.settings.game_dir, input_w, &self.shared);
                     hairline_divider(ui);
                     folder_setting_row(ui, &mut self.springs, "Minecraft dir", &mut self.settings.minecraft_dir, input_w, &self.shared);
@@ -1202,8 +1216,8 @@ impl HorizonOfflineApp {
 
                 ui.add_space(12.0);
                 section_caption(ui, "Endpoints & Multiplayer");
-                let wide_w = (ui.available_width() - 165.0).clamp(180.0, 560.0);
-                glass_plate().show(ui, |ui| {
+                let wide_w = (ui.available_width() - 170.0).clamp(180.0, 580.0);
+                grouped_card().show(ui, |ui| {
                     text_setting_row(ui, "Engine zip URL", &mut self.settings.engine_url, "https://.../horizon-engine-windows-x64.zip", wide_w);
                     hairline_divider(ui);
                     text_setting_row(ui, "Java endpoint", &mut self.settings.java_runtime_url, "Mojang all.json or Adoptium Java 25 zip URL", wide_w);
@@ -1213,7 +1227,7 @@ impl HorizonOfflineApp {
 
                 ui.add_space(12.0);
                 section_caption(ui, "Launch & Downloads");
-                glass_plate().show(ui, |ui| {
+                grouped_card().show(ui, |ui| {
                     text_setting_row(ui, "MC version", &mut self.settings.mc_version, PINNED_MC_VERSION, 130.0);
                     hairline_divider(ui);
                     text_setting_row(ui, "Extra args", &mut self.settings.extra_args, "e.g. --render-distance 16", wide_w);
@@ -1238,7 +1252,6 @@ impl HorizonOfflineApp {
 
 impl eframe::App for HorizonOfflineApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Native OS edge/corner resize on frameless window
         handle_frameless_resize(ctx);
 
         let (busy, status, progress, logs_snapshot, needs_refresh, prepared_dir, downloaded_java) = {
@@ -1265,236 +1278,348 @@ impl eframe::App for HorizonOfflineApp {
             self.refresh_mods();
         }
 
-        let win_w = ctx.screen_rect().width();
-        let sidebar_w = if win_w < 780.0 { 152.0 } else { 176.0 };
         let ready = self.current_build().is_some() && self.effective_resources_dir().is_some();
+        let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
 
-        // ── Left Sidebar (Official Horizon obsidian look, real logo, zero outlines!) ──
-        egui::SidePanel::left("sidebar")
-            .resizable(false)
-            .exact_width(sidebar_w)
+        // ── 1. Presentia-Style Integrated Top Bar (46px, draggable, live status pill) ──
+        egui::TopBottomPanel::top("header_bar")
+            .exact_height(46.0)
             .frame(
                 egui::Frame::new()
-                    .fill(SIDEBAR_BG)
+                    .fill(CHROME)
                     .stroke(Stroke::NONE)
-                    .inner_margin(Margin::symmetric(14, 16)),
+                    .inner_margin(Margin::symmetric(12, 0)),
             )
             .show(ctx, |ui| {
-                // Brand header (also acts as a window drag handle!)
-                let header_resp = ui
-                    .horizontal(|ui| {
-                        if let Some(tex) = &self.logo {
-                            ui.image((tex.id(), Vec2::splat(26.0)));
-                            ui.add_space(4.0);
-                        }
-                        ui.label(RichText::new("Horizon").size(19.0).strong().color(TEXT_PRIMARY));
-                    })
-                    .response
-                    .interact(Sense::click_and_drag());
-                if header_resp.drag_started_by(egui::PointerButton::Primary) {
-                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-                }
-
-                ui.add_space(20.0);
-
-                // Borderless spring-gliding nav list
-                let nav_h = 34.0_f32;
-                let nav_gap = 3.0_f32;
-                let step = nav_h + nav_gap;
-                let nav_w = ui.available_width();
-                let total_h = step * Tab::ALL.len() as f32 - nav_gap;
-                let (list_rect, _) = ui.allocate_exact_size(Vec2::new(nav_w, total_h), Sense::hover());
-
-                let active_idx = self.tab as usize as f32;
-                let pill_idx = self.springs.animate(ctx, Id::new("nav_pill"), active_idx, 0.85, 0.24);
-                let pill_rect = Rect::from_min_size(
-                    Pos2::new(list_rect.left(), list_rect.top() + pill_idx * step),
-                    Vec2::new(nav_w, nav_h),
-                );
-                let painter = ui.painter();
-                painter.rect_filled(pill_rect, CornerRadius::same(8), PLATE_SELECTED);
-
-                let mut clicked_tab = None;
-                let font = FontId::proportional(13.5);
-                for (idx, (tab, label)) in Tab::ALL.iter().enumerate() {
-                    let row = Rect::from_min_size(
-                        Pos2::new(list_rect.left(), list_rect.top() + idx as f32 * step),
-                        Vec2::new(nav_w, nav_h),
-                    );
-                    let resp = ui.interact(row, Id::new(("nav_item", idx)), Sense::click());
-                    if resp.hovered() {
-                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                        if *tab != self.tab {
-                            painter.rect_filled(row, CornerRadius::same(8), PLATE);
-                        }
+                ui.horizontal_centered(|ui| {
+                    // Left: Real Horizon Logo + Brand Name + Version + Breadcrumb Pill
+                    if let Some(tex) = &self.logo {
+                        ui.image((tex.id(), Vec2::splat(24.0)));
                     }
-                    if resp.clicked() {
-                        clicked_tab = Some(*tab);
-                    }
-                    let dist = (pill_idx - idx as f32).abs().clamp(0.0, 1.0);
-                    let text_col = lerp_color(Color32::WHITE, TEXT_SECONDARY, dist);
-                    painter.text(
-                        Pos2::new(row.left() + 12.0, row.center().y),
-                        Align2::LEFT_CENTER,
-                        *label,
-                        font.clone(),
-                        text_col,
-                    );
-                }
-                if let Some(next) = clicked_tab {
-                    self.switch_tab(next);
-                }
-
-                // Quiet footer metadata matching `Launcher 0.1.0` in play.png
-                ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+                    ui.label(RichText::new("Horizon").size(14.5).strong().color(TEXT_PRIMARY));
                     ui.label(
-                        RichText::new(format!("Offline {}", env!("CARGO_PKG_VERSION")))
+                        RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
                             .size(11.0)
                             .color(TEXT_TERTIARY),
                     );
                     ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        let (col, text) = if busy {
-                            (ACCENT_SOFT, "Working...")
-                        } else if ready {
-                            (GREEN, "Ready")
-                        } else {
-                            (AMBER, "Setup needed")
-                        };
-                        ui.label(RichText::new("●").size(8.5).color(col));
-                        ui.label(RichText::new(text).size(11.0).color(TEXT_SECONDARY));
-                    });
-                });
+                    pill_chip(ui, self.tab.breadcrumb(), TEXT_SECONDARY, PILL_BG);
 
-                // Single whisper hairline separating sidebar from main canvas
-                let panel_rect = ui.max_rect();
-                ui.painter().line_segment(
-                    [
-                        Pos2::new(panel_rect.right() + 14.0, panel_rect.top() - 16.0),
-                        Pos2::new(panel_rect.right() + 14.0, panel_rect.bottom() + 16.0),
-                    ],
-                    Stroke::new(1.0_f32, HAIRLINE),
-                );
-            });
-
-        // ── Bottom Status Strip + Spring-Animated Borderless Log Sheet ──────
-        let drawer_h = self.springs.animate(
-            ctx,
-            Id::new("log_drawer_h"),
-            if self.show_logs { 138.0 } else { 0.0 },
-            0.88,
-            0.26,
-        );
-
-        egui::TopBottomPanel::bottom("footer")
-            .frame(
-                egui::Frame::new()
-                    .fill(SIDEBAR_BG)
-                    .stroke(Stroke::NONE)
-                    .inner_margin(Margin::symmetric(18, 8)),
-            )
-            .show(ctx, |ui| {
-                // Single whisper top divider
-                let top_rect = ui.max_rect();
-                ui.painter().line_segment(
-                    [
-                        Pos2::new(top_rect.left() - 18.0, top_rect.top() - 8.0),
-                        Pos2::new(top_rect.right() + 18.0, top_rect.top() - 8.0),
-                    ],
-                    Stroke::new(1.0_f32, HAIRLINE),
-                );
-
-                if drawer_h > 2.0 {
-                    egui::Frame::new()
-                        .fill(Color32::from_rgb(8, 7, 14))
-                        .stroke(Stroke::NONE)
-                        .corner_radius(CornerRadius::same(8))
-                        .inner_margin(Margin::symmetric(10, 6))
-                        .show(ui, |ui| {
-                            egui::ScrollArea::vertical()
-                                .min_scrolled_height((drawer_h - 12.0).max(0.0))
-                                .max_height((drawer_h - 12.0).max(0.0))
-                                .stick_to_bottom(true)
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    for line in &logs_snapshot {
-                                        let col = if line.starts_with("[ERROR]") || line.contains("error:") {
-                                            RED
-                                        } else if line.starts_with("[OK]")
-                                            || line.starts_with("[DONE]")
-                                            || line.starts_with("[LAUNCH]")
-                                        {
-                                            GREEN
-                                        } else if line.starts_with("[WARN]") {
-                                            AMBER
-                                        } else {
-                                            Color32::from_rgb(196, 194, 214)
-                                        };
-                                        ui.label(RichText::new(line).monospace().size(10.8).color(col));
-                                    }
-                                });
-                        });
-                    ui.add_space(6.0);
-                }
-
-                ui.horizontal(|ui| {
-                    let right_w = if busy { 154.0 } else { 78.0 };
-                    let bar_w = (ui.available_width() - right_w).max(80.0);
-                    ios_progress_bar(ui, &mut self.springs, progress, busy, bar_w);
-
+                    // Right-aligned live status pill + divider + minimal window controls
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let log_lbl = if self.show_logs { "Hide Log" } else { "Log" };
-                        if ios_button(ui, &mut self.springs, "footer_log_btn", log_lbl, ButtonTone::Ghost, Vec2::new(62.0, 22.0), true).clicked() {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        if window_ctrl_btn(ui, &mut self.springs, "win_close", "×", true).clicked() {
+                            ctx.send_viewport_cmd(ViewportCommand::Close);
+                        }
+                        let max_glyph = if is_max { "❐" } else { "□" };
+                        if window_ctrl_btn(ui, &mut self.springs, "win_max", max_glyph, false).clicked() {
+                            ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
+                        }
+                        if window_ctrl_btn(ui, &mut self.springs, "win_min", "—", false).clicked() {
+                            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                        }
+
+                        // Subtle vertical separator between window controls and live status pill
+                        let (sep_r, _) = ui.allocate_exact_size(Vec2::new(10.0, 18.0), Sense::hover());
+                        ui.painter().line_segment(
+                            [sep_r.center_top(), sep_r.center_bottom()],
+                            Stroke::new(1.0_f32, HAIRLINE),
+                        );
+
+                        // Live Status Pill (just like `● Starting engine...` in Presentia!)
+                        let short_status = if status.chars().count() > 30 {
+                            let s: String = status.chars().take(29).collect();
+                            format!("{s}…")
+                        } else if status.is_empty() {
+                            if ready { "Ready offline".to_owned() } else { "Setup needed".to_owned() }
+                        } else {
+                            status.clone()
+                        };
+                        let pill_resp = egui::Frame::new()
+                            .fill(PILL_BG)
+                            .stroke(Stroke::NONE)
+                            .corner_radius(CornerRadius::same(99))
+                            .inner_margin(Margin::symmetric(10, 4))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    if busy {
+                                        let (sr, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                                        paint_spinner(ui, sr.center(), 4.5, ACCENT);
+                                    } else {
+                                        let dot_col = if ready { GREEN } else { AMBER };
+                                        ui.label(RichText::new("●").size(8.5).color(dot_col));
+                                    }
+                                    ui.label(RichText::new(short_status).size(11.5).color(TEXT_SECONDARY));
+                                });
+                            })
+                            .response
+                            .interact(Sense::click());
+                        if pill_resp.hovered() {
+                            ctx.set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if pill_resp.on_hover_text("Click to toggle activity log").clicked() {
                             self.show_logs = !self.show_logs;
                         }
-                        if busy
-                            && ios_button(ui, &mut self.springs, "footer_cancel_btn", "Cancel", ButtonTone::Danger, Vec2::new(62.0, 22.0), true).clicked()
-                        {
-                            self.cancel.store(true, Ordering::Relaxed);
-                            Self::set_status(&self.shared, "Cancelling...", None);
+
+                        // Remaining middle area is the seamless native window drag strip
+                        let drag_w = ui.available_width().max(16.0);
+                        let (_, drag_resp) = ui.allocate_exact_size(Vec2::new(drag_w, 46.0), Sense::click_and_drag());
+                        if drag_resp.double_clicked() {
+                            ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
+                        } else if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
                         }
                     });
                 });
-                ui.add_space(2.0);
-                ui.label(RichText::new(status).size(11.5).color(TEXT_SECONDARY));
+
+                // Crisp bottom hairline under header
+                let r = ui.max_rect();
+                ui.painter().line_segment(
+                    [Pos2::new(r.left() - 12.0, r.bottom()), Pos2::new(r.right() + 12.0, r.bottom())],
+                    Stroke::new(1.0_f32, HAIRLINE),
+                );
             });
 
-        // ── Main Atmospheric Canvas (Frameless Controls + Zero Outlines!) ───
+        // ── 2. Presentia-Style Slim 52px Left Icon Rail ─────────────────────
+        egui::SidePanel::left("icon_rail")
+            .resizable(false)
+            .exact_width(52.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(CHROME)
+                    .stroke(Stroke::NONE)
+                    .inner_margin(Margin::symmetric(8, 12)),
+            )
+            .show(ctx, |ui| {
+                // Top nav icon stack with spring-gliding active squircle pill
+                let item_sz = 36.0_f32;
+                let gap = 6.0_f32;
+                let step = item_sz + gap;
+                let top_h = step * Tab::TOP_RAIL.len() as f32 - gap;
+                let (rail_rect, _) = ui.allocate_exact_size(Vec2::new(item_sz, top_h), Sense::hover());
+
+                let top_active = Tab::TOP_RAIL.iter().position(|(t, _, _)| *t == self.tab);
+                let pill_alpha = self.springs.animate(
+                    ctx,
+                    Id::new("rail_top_vis"),
+                    if top_active.is_some() { 1.0 } else { 0.0 },
+                    1.0,
+                    0.18,
+                );
+                let target_idx = top_active.unwrap_or(0) as f32;
+                let pill_idx = self.springs.animate(ctx, Id::new("rail_pill"), target_idx, 0.84, 0.24);
+
+                let painter = ui.painter();
+                if pill_alpha > 0.02 {
+                    let pill_r = Rect::from_min_size(
+                        Pos2::new(rail_rect.left(), rail_rect.top() + pill_idx * step),
+                        Vec2::splat(item_sz),
+                    );
+                    painter.rect_filled(
+                        pill_r,
+                        CornerRadius::same(10),
+                        with_alpha(ACCENT, (38.0 * pill_alpha).round() as u8),
+                    );
+                }
+
+                let mut clicked_tab = None;
+                for (idx, (tab, icon, tip)) in Tab::TOP_RAIL.iter().enumerate() {
+                    let btn_r = Rect::from_min_size(
+                        Pos2::new(rail_rect.left(), rail_rect.top() + idx as f32 * step),
+                        Vec2::splat(item_sz),
+                    );
+                    let resp = ui.interact(btn_r, Id::new(("rail_btn", idx)), Sense::click());
+                    if resp.hovered() {
+                        ctx.set_cursor_icon(CursorIcon::PointingHand);
+                        if *tab != self.tab {
+                            painter.rect_filled(btn_r, CornerRadius::same(10), CONTROL_BG);
+                        }
+                    }
+                    if resp.on_hover_text(*tip).clicked() {
+                        clicked_tab = Some(*tab);
+                    }
+                    let active_mix = if top_active.is_some() {
+                        1.0 - (pill_idx - idx as f32).abs().clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let col = lerp_color(TEXT_SECONDARY, ACCENT, active_mix);
+                    paint_rail_icon(painter, btn_r.center(), *icon, col);
+                }
+
+                // Bottom-pinned utility icons (Console Log + Settings — mirrors Presentia's bottom-left pair!)
+                ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+
+                    // Settings icon
+                    let (set_r, set_resp) = ui.allocate_exact_size(Vec2::splat(item_sz), Sense::click());
+                    let on_settings = self.tab == Tab::Settings;
+                    if set_resp.hovered() {
+                        ctx.set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if on_settings {
+                        ui.painter().rect_filled(set_r, CornerRadius::same(10), with_alpha(ACCENT, 38));
+                    } else if set_resp.hovered() {
+                        ui.painter().rect_filled(set_r, CornerRadius::same(10), CONTROL_BG);
+                    }
+                    paint_rail_icon(
+                        ui.painter(),
+                        set_r.center(),
+                        RailIcon::Settings,
+                        if on_settings { ACCENT } else { TEXT_SECONDARY },
+                    );
+                    if set_resp.on_hover_text("Settings").clicked() {
+                        clicked_tab = Some(Tab::Settings);
+                    }
+
+                    // Activity Log / Console icon
+                    let (log_r, log_resp) = ui.allocate_exact_size(Vec2::splat(item_sz), Sense::click());
+                    if log_resp.hovered() {
+                        ctx.set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if self.show_logs {
+                        ui.painter().rect_filled(log_r, CornerRadius::same(10), CONTROL_HOVER);
+                    } else if log_resp.hovered() {
+                        ui.painter().rect_filled(log_r, CornerRadius::same(10), CONTROL_BG);
+                    }
+                    paint_rail_icon(
+                        ui.painter(),
+                        log_r.center(),
+                        RailIcon::Logs,
+                        if self.show_logs || busy { ACCENT } else { TEXT_SECONDARY },
+                    );
+                    if busy {
+                        ui.painter().circle_filled(
+                            Pos2::new(log_r.right() - 7.0, log_r.top() + 7.0),
+                            3.0,
+                            ACCENT,
+                        );
+                    }
+                    if log_resp.on_hover_text("Activity Log").clicked() {
+                        self.show_logs = !self.show_logs;
+                    }
+                });
+
+                if let Some(next) = clicked_tab {
+                    self.switch_tab(next);
+                }
+
+                // Crisp vertical hairline separating slim icon rail from canvas
+                let r = ui.max_rect();
+                ui.painter().line_segment(
+                    [Pos2::new(r.right() + 8.0, r.top() - 12.0), Pos2::new(r.right() + 8.0, r.bottom() + 12.0)],
+                    Stroke::new(1.0_f32, HAIRLINE),
+                );
+            });
+
+        // ── 3. Collapsible Spring Log & Progress Sheet (hidden when idle!) ──
+        let drawer_target = if self.show_logs {
+            168.0
+        } else if busy {
+            34.0
+        } else {
+            0.0
+        };
+        let drawer_h = self.springs.animate(ctx, Id::new("log_drawer_h"), drawer_target, 0.88, 0.25);
+
+        if drawer_h > 2.0 {
+            egui::TopBottomPanel::bottom("activity_drawer")
+                .exact_height(drawer_h)
+                .frame(
+                    egui::Frame::new()
+                        .fill(CHROME)
+                        .stroke(Stroke::NONE)
+                        .inner_margin(Margin::symmetric(16, 7)),
+                )
+                .show(ctx, |ui| {
+                    let top_r = ui.max_rect();
+                    ui.painter().line_segment(
+                        [Pos2::new(top_r.left() - 16.0, top_r.top() - 7.0), Pos2::new(top_r.right() + 16.0, top_r.top() - 7.0)],
+                        Stroke::new(1.0_f32, HAIRLINE),
+                    );
+
+                    ui.horizontal(|ui| {
+                        let right_w = if busy { 150.0 } else { 78.0 };
+                        let bar_w = (ui.available_width() - right_w).max(80.0);
+                        ios_progress_bar(ui, &mut self.springs, progress, busy, bar_w);
+
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let lbl = if self.show_logs { "Hide" } else { "Logs" };
+                            if ios_button(ui, &mut self.springs, "drawer_toggle", lbl, ButtonTone::Ghost, Vec2::new(56.0, 20.0), true).clicked() {
+                                self.show_logs = !self.show_logs;
+                            }
+                            if busy
+                                && ios_button(ui, &mut self.springs, "drawer_cancel", "Cancel", ButtonTone::Danger, Vec2::new(62.0, 20.0), true).clicked()
+                            {
+                                self.cancel.store(true, Ordering::Relaxed);
+                                Self::set_status(&self.shared, "Cancelling...", None);
+                            }
+                        });
+                    });
+
+                    if drawer_h > 50.0 {
+                        ui.add_space(6.0);
+                        let log_h = (drawer_h - 46.0).max(20.0);
+                        egui::Frame::new()
+                            .fill(Color32::from_rgb(9, 13, 24))
+                            .stroke(Stroke::NONE)
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                egui::ScrollArea::vertical()
+                                    .min_scrolled_height(log_h)
+                                    .max_height(log_h)
+                                    .stick_to_bottom(true)
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        for line in &logs_snapshot {
+                                            let col = if line.starts_with("[ERROR]") || line.contains("error:") {
+                                                RED
+                                            } else if line.starts_with("[OK]")
+                                                || line.starts_with("[DONE]")
+                                                || line.starts_with("[LAUNCH]")
+                                            {
+                                                GREEN
+                                            } else if line.starts_with("[WARN]") {
+                                                AMBER
+                                            } else {
+                                                Color32::from_rgb(186, 198, 220)
+                                            };
+                                            ui.label(RichText::new(line).monospace().size(10.8).color(col));
+                                        }
+                                    });
+                            });
+                    }
+                });
+        }
+
+        // ── 4. Main Midnight Navy Canvas with Critically-Damped Page Settle ──
         let settle = self.springs.animate(ctx, Id::new("page_settle"), 0.0, 1.0, 0.22);
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(Color32::TRANSPARENT).inner_margin(Margin::ZERO))
+            .frame(egui::Frame::new().fill(CANVAS).inner_margin(Margin::symmetric(28, 20)))
             .show(ctx, |ui| {
-                paint_horizon_backdrop(ui, ui.max_rect());
-
-                egui::Frame::new()
-                    .fill(Color32::TRANSPARENT)
-                    .inner_margin(Margin::symmetric(28, 10))
-                    .show(ui, |ui| {
-                        // Seamless frameless drag strip + quiet top-right window controls
-                        frameless_window_controls(ui, &mut self.springs);
-
-                        if settle > 0.002 {
-                            ui.add_space((settle * 8.0).clamp(0.0, 8.0));
-                        }
-                        match self.tab {
-                            Tab::Play => {
-                                egui::ScrollArea::vertical()
-                                    .auto_shrink([false, false])
-                                    .show(ui, |ui| self.ui_play_tab(ui, ctx, busy));
-                            }
-                            Tab::Versions => self.ui_versions_tab(ui, ctx, busy),
-                            Tab::Mods => self.ui_mods_tab(ui),
-                            Tab::Settings => self.ui_settings_tab(ui),
-                        }
-                    });
+                if settle > 0.002 {
+                    ui.add_space((settle * 8.0).clamp(0.0, 8.0));
+                }
+                match self.tab {
+                    Tab::Play => {
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| self.ui_play_tab(ui, ctx, busy));
+                    }
+                    Tab::Versions => self.ui_versions_tab(ui, ctx, busy),
+                    Tab::Mods => self.ui_mods_tab(ui),
+                    Tab::Settings => self.ui_settings_tab(ui),
+                }
             });
     }
 }
 
-// ── Borderless Row Helpers ──────────────────────────────────────────────────
+// ── Shared Row Helpers ──────────────────────────────────────────────────────
 
 #[allow(clippy::too_many_arguments)]
-fn horizon_row(
+fn env_row(
     ui: &mut egui::Ui,
     springs: &mut SpringBank,
     id_salt: &str,
@@ -1509,13 +1634,13 @@ fn horizon_row(
     shared: &Arc<Mutex<SharedWorker>>,
     action_clicked: &mut bool,
 ) {
-    ui.add_space(7.0);
+    ui.add_space(6.0);
     ui.horizontal(|ui| {
         let dot_col = if ok { GREEN } else { AMBER };
         ui.label(RichText::new("●").size(8.5).color(dot_col));
         ui.add_sized(
-            [112.0, 22.0],
-            egui::Label::new(RichText::new(title).size(13.0).color(TEXT_PRIMARY)),
+            [110.0, 22.0],
+            egui::Label::new(RichText::new(title).size(12.5).strong().color(TEXT_PRIMARY)),
         );
         let shown = compact_path(detail, max_chars);
         ui.label(RichText::new(shown).size(12.0).color(TEXT_SECONDARY))
@@ -1529,7 +1654,7 @@ fn horizon_row(
                     (id_salt, "act"),
                     action_label,
                     action_tone,
-                    Vec2::new(72.0, 26.0),
+                    Vec2::new(72.0, 24.0),
                     action_enabled,
                 )
                 .clicked()
@@ -1543,7 +1668,7 @@ fn horizon_row(
                     (id_salt, "open"),
                     "Open",
                     ButtonTone::Ghost,
-                    Vec2::new(48.0, 26.0),
+                    Vec2::new(48.0, 24.0),
                     true,
                 )
                 .on_hover_text(format!("Open {}", path.display()))
@@ -1554,7 +1679,7 @@ fn horizon_row(
             }
         });
     });
-    ui.add_space(7.0);
+    ui.add_space(6.0);
 }
 
 fn folder_setting_row(
@@ -1639,7 +1764,7 @@ fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Horizon Offline")
         .with_decorations(false)
-        .with_inner_size([900.0, 580.0])
+        .with_inner_size([920.0, 580.0])
         .with_min_inner_size([700.0, 470.0]);
     if let Some(icon) = horizon_window_icon() {
         viewport = viewport.with_icon(icon);
