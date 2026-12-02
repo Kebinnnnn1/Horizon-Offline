@@ -10,9 +10,10 @@ use std::thread;
 
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
 use horizon::{
-    HorizonBuild, LauncherSettings, ModInfo, PINNED_MC_VERSION, default_resources_dir,
-    discover_horizon_builds, exe_dir, launch_horizon_client, load_settings, run_horizon_prepare,
-    save_settings, scan_installed_mods, set_mod_enabled,
+    HorizonBuild, LauncherSettings, ModInfo, PINNED_MC_VERSION, default_engine_dir,
+    default_resources_dir, discover_horizon_builds, download_horizon_engine, exe_dir,
+    launch_horizon_client, load_settings, run_horizon_prepare, save_settings, scan_installed_mods,
+    set_mod_enabled,
 };
 use mojang::{DownloadOptions, VersionManifest, download_minecraft_version, fetch_manifest};
 
@@ -263,6 +264,57 @@ impl HorizonOfflineApp {
         });
     }
 
+    fn spawn_download_engine(&mut self, ctx: egui::Context) {
+        if self.shared.lock().map(|g| g.busy).unwrap_or(true) {
+            return;
+        }
+        self.save_current_settings();
+        self.cancel.store(false, Ordering::Relaxed);
+        self.show_logs = true;
+        if let Ok(mut g) = self.shared.lock() {
+            g.busy = true;
+            g.progress = 0.0;
+            g.status = "Downloading Horizon Rust engine...".to_owned();
+        }
+
+        let shared = Arc::clone(&self.shared);
+        let cancel = Arc::clone(&self.cancel);
+        let url = self.settings.engine_url.clone();
+        let dest = default_engine_dir();
+
+        thread::spawn(move || {
+            let on_progress = |msg: &str, frac: f32| {
+                Self::set_status(&shared, msg.to_owned(), Some(frac));
+                ctx.request_repaint();
+            };
+            let on_log = |line: &str| {
+                Self::push_log(&shared, line.to_owned());
+                ctx.request_repaint();
+            };
+            let res = download_horizon_engine(&url, &dest, &cancel, &on_progress, &on_log);
+            if let Ok(mut g) = shared.lock() {
+                g.busy = false;
+                g.needs_refresh = true;
+                match res {
+                    Ok(_) => {
+                        g.status = "Horizon Rust engine downloaded and ready!".to_owned();
+                        g.progress = 1.0;
+                    }
+                    Err(err) if err == "Cancelled" => {
+                        g.status = "Engine download cancelled.".to_owned();
+                        g.progress = 0.0;
+                    }
+                    Err(err) => {
+                        g.status = format!("Engine download failed: {err}");
+                        g.progress = 0.0;
+                        g.logs.push(format!("[ERROR] {err}"));
+                    }
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
     fn spawn_prepare_resources(&mut self, ctx: egui::Context) {
         if self.shared.lock().map(|g| g.busy).unwrap_or(true) {
             return;
@@ -486,10 +538,31 @@ impl HorizonOfflineApp {
                 }
 
                 let prep_btn = egui::Button::new(RichText::new("Prepare Resources").strong())
-                    .min_size(Vec2::new(145.0, 38.0))
+                    .min_size(Vec2::new(140.0, 38.0))
                     .corner_radius(CornerRadius::same(8));
                 if ui.add_enabled(!busy, prep_btn).clicked() {
                     self.spawn_prepare_resources(ctx.clone());
+                }
+
+                let eng_label = if self.current_build().is_some() {
+                    "Re-download Engine"
+                } else {
+                    "Download Horizon Engine"
+                };
+                let eng_btn = egui::Button::new(
+                    RichText::new(eng_label)
+                        .strong()
+                        .color(if self.current_build().is_some() { TEXT } else { Color32::WHITE }),
+                )
+                .fill(if self.current_build().is_some() {
+                    Color32::from_rgb(36, 43, 61)
+                } else {
+                    AMBER
+                })
+                .min_size(Vec2::new(165.0, 38.0))
+                .corner_radius(CornerRadius::same(8));
+                if ui.add_enabled(!busy, eng_btn).clicked() {
+                    self.spawn_download_engine(ctx.clone());
                 }
             });
         });
@@ -744,6 +817,15 @@ impl HorizonOfflineApp {
                     folder_row(ui, "Minecraft Download Dir", &mut self.settings.minecraft_dir);
                     folder_row(ui, "Custom Horizon Folder", &mut self.settings.horizon_dir);
                     folder_row(ui, "Prepared Resources Dir", &mut self.settings.resources_dir);
+
+                    ui.label("Horizon Engine URL");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings.engine_url)
+                            .desired_width(340.0)
+                            .hint_text("https://.../horizon-engine-windows-x64.zip"),
+                    );
+                    ui.label("");
+                    ui.end_row();
 
                     ui.label("Auto-Join Server");
                     ui.add(

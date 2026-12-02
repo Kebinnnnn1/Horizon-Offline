@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const PINNED_MC_VERSION: &str = "26.3";
+pub const DEFAULT_ENGINE_URL: &str =
+    "https://horizonofflinefiles.blob.core.windows.net/releases/horizon-engine-windows-x64.zip";
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -43,6 +45,7 @@ pub struct LauncherSettings {
     pub minecraft_dir: String,
     pub horizon_dir: String,
     pub resources_dir: String,
+    pub engine_url: String,
     pub server_address: String,
     pub fullscreen: bool,
     pub extra_args: String,
@@ -60,6 +63,7 @@ impl Default for LauncherSettings {
             minecraft_dir: default_minecraft_dir().to_string_lossy().into_owned(),
             horizon_dir: String::new(),
             resources_dir: String::new(),
+            engine_url: DEFAULT_ENGINE_URL.to_owned(),
             server_address: String::new(),
             fullscreen: false,
             extra_args: String::new(),
@@ -99,6 +103,129 @@ pub fn default_minecraft_dir() -> PathBuf {
 
 pub fn default_resources_dir(version: &str) -> PathBuf {
     app_data_dir().join("resources").join(version)
+}
+
+pub fn default_engine_dir() -> PathBuf {
+    app_data_dir().join("engine")
+}
+
+/// Downloads and extracts `horizon-engine-windows-x64.zip` into `dest_dir` with live progress.
+pub fn download_horizon_engine(
+    url: &str,
+    dest_dir: &Path,
+    cancel: &std::sync::atomic::AtomicBool,
+    on_progress: &(dyn Fn(&str, f32) + Sync),
+    on_log: &(dyn Fn(&str) + Sync),
+) -> Result<PathBuf, String> {
+    use std::io::Write;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    let url = url.trim();
+    if url.is_empty() {
+        return Err("Engine URL is empty. Set it in Settings.".to_owned());
+    }
+    fs::create_dir_all(dest_dir).map_err(|e| format!("mkdir {}: {e}", dest_dir.display()))?;
+    let zip_path = dest_dir.join("horizon-engine.zip.tmp");
+
+    on_log(&format!("Downloading Horizon Rust engine from {url} ..."));
+    on_progress("Connecting to engine host...", 0.02);
+
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(20))
+        .timeout_read(Duration::from_secs(120))
+        .user_agent("Horizon-Offline/0.1")
+        .build();
+    let resp = agent
+        .get(url)
+        .call()
+        .map_err(|e| format!("Engine download failed ({url}): {e}"))?;
+    let total_bytes: Option<u64> = resp
+        .header("Content-Length")
+        .and_then(|v| v.parse::<u64>().ok());
+
+    let mut reader = resp.into_reader();
+    let mut out = File::create(&zip_path).map_err(|e| format!("create zip: {e}"))?;
+    let mut buf = [0u8; 65_536];
+    let mut downloaded: u64 = 0;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            drop(out);
+            let _ = fs::remove_file(&zip_path);
+            return Err("Cancelled".to_owned());
+        }
+        let n = reader.read(&mut buf).map_err(|e| format!("read stream: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        out.write_all(&buf[..n]).map_err(|e| format!("write zip: {e}"))?;
+        downloaded += n as u64;
+        if let Some(total) = total_bytes
+            && total > 0
+        {
+            let frac = (downloaded as f32 / total as f32) * 0.75;
+            on_progress(
+                &format!(
+                    "Downloading Horizon Engine: {:.1} / {:.1} MB",
+                    downloaded as f64 / 1_048_576.0,
+                    total as f64 / 1_048_576.0
+                ),
+                frac,
+            );
+        } else {
+            on_progress(
+                &format!(
+                    "Downloading Horizon Engine: {:.1} MB",
+                    downloaded as f64 / 1_048_576.0
+                ),
+                0.35,
+            );
+        }
+    }
+    drop(out);
+
+    on_log("Extracting Horizon engine archive...");
+    on_progress("Extracting Horizon Engine...", 0.80);
+
+    let file = File::open(&zip_path).map_err(|e| format!("open zip: {e}"))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("invalid zip: {e}"))?;
+    let total_entries = archive.len().max(1);
+    for i in 0..archive.len() {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = fs::remove_file(&zip_path);
+            return Err("Cancelled".to_owned());
+        }
+        let mut entry = archive.by_index(i).map_err(|e| format!("zip entry: {e}"))?;
+        let Some(rel) = entry.enclosed_name() else {
+            continue;
+        };
+        let target = dest_dir.join(rel);
+        if entry.is_dir() {
+            fs::create_dir_all(&target).map_err(|e| format!("mkdir {}: {e}", target.display()))?;
+        } else {
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+            }
+            let mut dst =
+                File::create(&target).map_err(|e| format!("create {}: {e}", target.display()))?;
+            std::io::copy(&mut entry, &mut dst)
+                .map_err(|e| format!("extract {}: {e}", target.display()))?;
+        }
+        let frac = 0.80 + (i as f32 / total_entries as f32) * 0.20;
+        on_progress("Extracting Horizon Engine...", frac);
+    }
+    let _ = fs::remove_file(&zip_path);
+
+    let exe = dest_dir.join("horizon-client.exe");
+    if !exe.is_file() {
+        return Err(format!(
+            "Extracted archive did not contain horizon-client.exe in {}",
+            dest_dir.display()
+        ));
+    }
+    on_log(&format!("[OK] Horizon Rust engine installed to {}", dest_dir.display()));
+    Ok(dest_dir.to_path_buf())
 }
 
 pub fn exe_dir() -> PathBuf {
@@ -265,6 +392,12 @@ pub fn discover_horizon_builds(custom_dir: &str, app_dir: &Path) -> Vec<HorizonB
         push(inspect_build_folder(&bundled, "bundled", None, "Bundled"));
     }
     push(inspect_build_folder(app_dir, "bundled", None, "Bundled"));
+
+    // Downloaded engine inside %APPDATA%\horizon-offline\engine
+    let downloaded_engine = default_engine_dir();
+    if downloaded_engine.is_dir() {
+        push(inspect_build_folder(&downloaded_engine, "downloaded", None, "Installed"));
+    }
 
     // Official Horizon Launcher versions (%APPDATA%\horizon-launcher\versions)
     if let Ok(appdata) = std::env::var("APPDATA") {
