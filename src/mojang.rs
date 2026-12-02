@@ -21,6 +21,9 @@ use sha1::{Digest, Sha1};
 
 pub const MANIFEST_URL: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 pub const RESOURCES_BASE_URL: &str = "https://resources.download.minecraft.net";
+pub const JAVA_RUNTIMES_URL: &str =
+    "https://piston-meta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
+pub const DEFAULT_JAVA_COMPONENT: &str = "java-runtime-epsilon";
 const USER_AGENT: &str = "Horizon-Offline/0.1";
 
 #[derive(Clone, Debug, Deserialize)]
@@ -609,6 +612,197 @@ pub fn download_minecraft_version(
         client_jar,
         server_jar,
     })
+}
+
+/// Collects file downloads from a Mojang Java runtime component manifest (`manifest.json`).
+pub fn collect_java_runtime_downloads(runtime_manifest: &Value, dest_dir: &Path) -> Vec<DownloadItem> {
+    let mut items = Vec::new();
+    let Some(files) = runtime_manifest.get("files").and_then(Value::as_object) else {
+        return items;
+    };
+    for (rel_path, entry) in files {
+        let kind = entry.get("type").and_then(Value::as_str).unwrap_or("");
+        if kind != "file" {
+            continue;
+        }
+        let Some(raw) = entry.pointer("/downloads/raw").and_then(Value::as_object) else {
+            continue;
+        };
+        let Some(url) = raw.get("url").and_then(Value::as_str) else {
+            continue;
+        };
+        let sha1 = raw
+            .get("sha1")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let size = raw.get("size").and_then(Value::as_u64);
+        let dest = dest_dir.join(rel_path);
+        items.push(DownloadItem {
+            url: url.to_owned(),
+            dest,
+            sha1,
+            size,
+        });
+    }
+    items
+}
+
+/// Downloads Mojang's official Java 25 runtime (`java-runtime-epsilon` for `windows-x64`)
+/// from `java_manifest_url` (or a direct `.zip` / Adoptium binary URL if not a Mojang `all.json`).
+pub fn download_java_runtime(
+    endpoint_url: &str,
+    component: &str,
+    dest_dir: &Path,
+    jobs: usize,
+    cancel: &AtomicBool,
+    on_progress: &(dyn Fn(&str, usize, usize) + Sync),
+    on_log: &(dyn Fn(&str) + Sync),
+) -> Result<PathBuf, String> {
+    let url = endpoint_url.trim();
+    if url.is_empty() {
+        return Err("Java runtime endpoint URL is empty.".to_owned());
+    }
+    fs::create_dir_all(dest_dir).map_err(|e| format!("mkdir {}: {e}", dest_dir.display()))?;
+
+    // If the URL points to a Mojang Java runtimes JSON manifest (`all.json` / `manifest.json`).
+    if url.ends_with(".json") {
+        let agent = http_agent();
+        on_log(&format!("Fetching official Mojang Java runtime index ({url})..."));
+        on_progress("Fetching Java runtime manifest", 0, 1);
+        let all: Value = agent
+            .get(url)
+            .call()
+            .map_err(|e| format!("GET {url}: {e}"))?
+            .into_json()
+            .map_err(|e| format!("Invalid Java runtime index JSON: {e}"))?;
+
+        let entry = all
+            .pointer(&format!("/windows-x64/{component}/0"))
+            .ok_or_else(|| format!("Component '{component}' not found for windows-x64 in {url}"))?;
+        let version_name = entry
+            .pointer("/version/name")
+            .and_then(Value::as_str)
+            .unwrap_or(component);
+        let manifest_url = entry
+            .pointer("/manifest/url")
+            .and_then(Value::as_str)
+            .ok_or("Missing Java runtime manifest URL")?;
+        let manifest_sha1 = entry
+            .pointer("/manifest/sha1")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+
+        let manifest_path = dest_dir.join("manifest.json");
+        download_verified_file(
+            &agent,
+            &DownloadItem {
+                url: manifest_url.to_owned(),
+                dest: manifest_path.clone(),
+                sha1: manifest_sha1.to_owned(),
+                size: entry.pointer("/manifest/size").and_then(Value::as_u64),
+            },
+            cancel,
+        )?;
+        let manifest_bytes =
+            fs::read(&manifest_path).map_err(|e| format!("read manifest.json: {e}"))?;
+        let rt_manifest: Value = serde_json::from_slice(&manifest_bytes)
+            .map_err(|e| format!("parse Java runtime manifest: {e}"))?;
+
+        on_log(&format!(
+            "[OK] Resolved Mojang {component} ({version_name}); downloading verified runtime files..."
+        ));
+        let items = collect_java_runtime_downloads(&rt_manifest, dest_dir);
+        run_batch(&items, "Java 25", jobs, cancel, on_progress, on_log)?;
+
+        let java_exe = dest_dir.join("bin").join("java.exe");
+        if !java_exe.is_file() {
+            return Err(format!(
+                "Java download finished, but {} was not found.",
+                java_exe.display()
+            ));
+        }
+        on_log(&format!("[DONE] Java {version_name} ready at {}", dest_dir.display()));
+        return Ok(dest_dir.to_path_buf());
+    }
+
+    // Otherwise treat URL as a direct zip archive (e.g., Eclipse Adoptium Temurin 25 JRE/JDK).
+    let agent = http_agent();
+    let zip_path = dest_dir.join("java-runtime.zip.tmp");
+    on_log(&format!("Downloading Java archive from {url}..."));
+    on_progress("Downloading Java archive", 0, 100);
+
+    let resp = agent.get(url).call().map_err(|e| format!("GET {url}: {e}"))?;
+    let total_bytes = resp.header("Content-Length").and_then(|v| v.parse::<u64>().ok());
+    let mut reader = resp.into_reader();
+    let mut out = File::create(&zip_path).map_err(|e| format!("create temp zip: {e}"))?;
+    let mut buf = [0u8; 65_536];
+    let mut downloaded: u64 = 0;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            drop(out);
+            let _ = fs::remove_file(&zip_path);
+            return Err("Cancelled".to_owned());
+        }
+        let n = reader.read(&mut buf).map_err(|e| format!("read stream: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        out.write_all(&buf[..n]).map_err(|e| format!("write zip: {e}"))?;
+        downloaded += n as u64;
+        if let Some(total) = total_bytes
+            && total > 0
+        {
+            let pct = ((downloaded * 75) / total).min(75) as usize;
+            on_progress("Downloading Java archive", pct, 100);
+        }
+    }
+    drop(out);
+
+    on_log("Extracting Java archive...");
+    let file = File::open(&zip_path).map_err(|e| format!("open zip: {e}"))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("invalid zip: {e}"))?;
+    let total_entries = archive.len().max(1);
+    for i in 0..archive.len() {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = fs::remove_file(&zip_path);
+            return Err("Cancelled".to_owned());
+        }
+        let mut entry = archive.by_index(i).map_err(|e| format!("zip entry: {e}"))?;
+        let Some(rel) = entry.enclosed_name() else {
+            continue;
+        };
+        let target = dest_dir.join(rel);
+        if entry.is_dir() {
+            fs::create_dir_all(&target).map_err(|e| format!("mkdir {}: {e}", target.display()))?;
+        } else {
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+            }
+            let mut dst = File::create(&target).map_err(|e| format!("create {}: {e}", target.display()))?;
+            std::io::copy(&mut entry, &mut dst).map_err(|e| format!("extract {}: {e}", target.display()))?;
+        }
+        let pct = 75 + ((i * 25) / total_entries).min(25);
+        on_progress("Extracting Java archive", pct, 100);
+    }
+    let _ = fs::remove_file(&zip_path);
+
+    // Adoptium zips wrap everything in one top-level folder (e.g. `jdk-25.0.x+...-jre/`).
+    let resolved = if dest_dir.join("bin").join("java.exe").is_file() {
+        dest_dir.to_path_buf()
+    } else {
+        fs::read_dir(dest_dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.is_dir() && p.join("bin").join("java.exe").is_file())
+            .ok_or_else(|| format!("Extracted archive did not contain bin/java.exe under {}", dest_dir.display()))?
+    };
+
+    on_log(&format!("[DONE] Java ready at {}", resolved.display()));
+    Ok(resolved)
 }
 
 #[cfg(test)]

@@ -10,12 +10,16 @@ use std::thread;
 
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
 use horizon::{
-    HorizonBuild, LauncherSettings, ModInfo, PINNED_MC_VERSION, default_engine_dir,
-    default_resources_dir, discover_horizon_builds, download_horizon_engine, exe_dir,
-    launch_horizon_client, load_settings, run_horizon_prepare, save_settings, scan_installed_mods,
-    set_mod_enabled,
+    HorizonBuild, LauncherSettings, ModInfo, PINNED_MC_VERSION, closest_existing_dir,
+    default_engine_dir, default_java_runtime_dir, default_resources_dir, detect_java_home,
+    discover_horizon_builds, download_horizon_engine, exe_dir, launch_horizon_client,
+    load_settings, open_folder_in_explorer, run_horizon_prepare, save_settings,
+    scan_installed_mods, set_mod_enabled,
 };
-use mojang::{DownloadOptions, VersionManifest, download_minecraft_version, fetch_manifest};
+use mojang::{
+    DEFAULT_JAVA_COMPONENT, DownloadOptions, VersionManifest, download_java_runtime,
+    download_minecraft_version, fetch_manifest,
+};
 
 const BG: Color32 = Color32::from_rgb(15, 17, 23);
 const SIDEBAR: Color32 = Color32::from_rgb(22, 26, 36);
@@ -51,6 +55,7 @@ struct SharedWorker {
     manifest: Option<VersionManifest>,
     needs_refresh: bool,
     last_prepared_dir: Option<PathBuf>,
+    last_java_home: Option<PathBuf>,
 }
 
 impl Default for SharedWorker {
@@ -63,6 +68,7 @@ impl Default for SharedWorker {
             manifest: None,
             needs_refresh: false,
             last_prepared_dir: None,
+            last_java_home: None,
         }
     }
 }
@@ -315,6 +321,72 @@ impl HorizonOfflineApp {
         });
     }
 
+    fn spawn_download_java(&mut self, ctx: egui::Context) {
+        if self.shared.lock().map(|g| g.busy).unwrap_or(true) {
+            return;
+        }
+        self.save_current_settings();
+        self.cancel.store(false, Ordering::Relaxed);
+        self.show_logs = true;
+        if let Ok(mut g) = self.shared.lock() {
+            g.busy = true;
+            g.progress = 0.0;
+            g.status = "Downloading official Java 25 runtime...".to_owned();
+        }
+
+        let shared = Arc::clone(&self.shared);
+        let cancel = Arc::clone(&self.cancel);
+        let url = self.settings.java_runtime_url.clone();
+        let dest = default_java_runtime_dir();
+        let jobs = self.settings.download_jobs.clamp(1, 24);
+
+        thread::spawn(move || {
+            let on_progress = |stage: &str, done: usize, total: usize| {
+                let frac = if total > 0 {
+                    done as f32 / total as f32
+                } else {
+                    0.0
+                };
+                Self::set_status(&shared, format!("Java 25 — {stage}"), Some(frac));
+                ctx.request_repaint();
+            };
+            let on_log = |line: &str| {
+                Self::push_log(&shared, line.to_owned());
+                ctx.request_repaint();
+            };
+            let res = download_java_runtime(
+                &url,
+                DEFAULT_JAVA_COMPONENT,
+                &dest,
+                jobs,
+                &cancel,
+                &on_progress,
+                &on_log,
+            );
+            if let Ok(mut g) = shared.lock() {
+                g.busy = false;
+                g.needs_refresh = true;
+                match res {
+                    Ok(java_dir) => {
+                        g.last_java_home = Some(java_dir);
+                        g.status = "Java 25 runtime downloaded and ready!".to_owned();
+                        g.progress = 1.0;
+                    }
+                    Err(err) if err == "Cancelled" => {
+                        g.status = "Java download cancelled.".to_owned();
+                        g.progress = 0.0;
+                    }
+                    Err(err) => {
+                        g.status = format!("Java download failed: {err}");
+                        g.progress = 0.0;
+                        g.logs.push(format!("[ERROR] {err}"));
+                    }
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
     fn spawn_prepare_resources(&mut self, ctx: egui::Context) {
         if self.shared.lock().map(|g| g.busy).unwrap_or(true) {
             return;
@@ -357,6 +429,7 @@ impl HorizonOfflineApp {
         }
 
         let shared = Arc::clone(&self.shared);
+        let java_home = detect_java_home(&self.settings.java_home);
         thread::spawn(move || {
             let on_log = |line: &str| {
                 Self::push_log(&shared, line.to_owned());
@@ -367,6 +440,7 @@ impl HorizonOfflineApp {
                 &mc_dir,
                 &out_dir,
                 server_jar.is_file().then_some(server_jar.as_path()),
+                java_home.as_deref(),
                 &on_log,
             );
             if let Ok(mut g) = shared.lock() {
@@ -507,7 +581,7 @@ impl HorizonOfflineApp {
             );
             ui.add_space(10.0);
 
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let play_btn = egui::Button::new(
                     RichText::new("  ▶  Play Offline  ")
                         .size(15.0)
@@ -515,7 +589,7 @@ impl HorizonOfflineApp {
                         .color(Color32::from_rgb(8, 18, 11)),
                 )
                 .fill(GREEN)
-                .min_size(Vec2::new(165.0, 40.0))
+                .min_size(Vec2::new(155.0, 38.0))
                 .corner_radius(CornerRadius::same(8));
 
                 if ui.add_enabled(!busy, play_btn).clicked() {
@@ -523,10 +597,10 @@ impl HorizonOfflineApp {
                 }
 
                 let dl_btn = egui::Button::new(
-                    RichText::new("Download Vanilla Files").strong().color(Color32::WHITE),
+                    RichText::new("Download Vanilla MC").strong().color(Color32::WHITE),
                 )
                 .fill(ACCENT)
-                .min_size(Vec2::new(170.0, 38.0))
+                .min_size(Vec2::new(155.0, 36.0))
                 .corner_radius(CornerRadius::same(8));
                 if ui.add_enabled(!busy, dl_btn).clicked() {
                     let ver = if self.settings.mc_version.trim().is_empty() {
@@ -537,8 +611,25 @@ impl HorizonOfflineApp {
                     self.spawn_download_version(ctx.clone(), ver);
                 }
 
+                let has_java = detect_java_home(&self.settings.java_home).is_some();
+                let java_btn = egui::Button::new(
+                    RichText::new(if has_java { "Re-download Java 25" } else { "Download Java 25" })
+                        .strong()
+                        .color(if has_java { TEXT } else { Color32::WHITE }),
+                )
+                .fill(if has_java {
+                    Color32::from_rgb(36, 43, 61)
+                } else {
+                    AMBER
+                })
+                .min_size(Vec2::new(140.0, 36.0))
+                .corner_radius(CornerRadius::same(8));
+                if ui.add_enabled(!busy, java_btn).clicked() {
+                    self.spawn_download_java(ctx.clone());
+                }
+
                 let prep_btn = egui::Button::new(RichText::new("Prepare Resources").strong())
-                    .min_size(Vec2::new(140.0, 38.0))
+                    .min_size(Vec2::new(135.0, 36.0))
                     .corner_radius(CornerRadius::same(8));
                 if ui.add_enabled(!busy, prep_btn).clicked() {
                     self.spawn_prepare_resources(ctx.clone());
@@ -559,7 +650,7 @@ impl HorizonOfflineApp {
                 } else {
                     AMBER
                 })
-                .min_size(Vec2::new(165.0, 38.0))
+                .min_size(Vec2::new(165.0, 36.0))
                 .corner_radius(CornerRadius::same(8));
                 if ui.add_enabled(!busy, eng_btn).clicked() {
                     self.spawn_download_engine(ctx.clone());
@@ -574,7 +665,8 @@ impl HorizonOfflineApp {
             ui.label(RichText::new("Environment Status").strong().size(14.0));
             ui.add_space(6.0);
 
-            let has_engine = self.current_build().is_some();
+            let engine_path = self.current_build().map(|b| b.root.clone());
+            let has_engine = engine_path.is_some();
             let ver = if self.settings.mc_version.trim().is_empty() {
                 PINNED_MC_VERSION
             } else {
@@ -582,8 +674,11 @@ impl HorizonOfflineApp {
             };
             let mc_dir = PathBuf::from(&self.settings.minecraft_dir);
             let has_mc = mc_dir.join("versions").join(ver).join(format!("{ver}.jar")).is_file();
+            let java_home = detect_java_home(&self.settings.java_home);
+            let has_java = java_home.is_some();
             let res_dir = self.effective_resources_dir();
             let has_res = res_dir.is_some();
+            let game_dir = PathBuf::from(&self.settings.game_dir);
 
             status_row(
                 ui,
@@ -591,7 +686,9 @@ impl HorizonOfflineApp {
                 "Horizon Rust Engine",
                 self.current_build()
                     .map(|b| b.client_exe.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "Not found (set folder in Settings)".to_owned()),
+                    .unwrap_or_else(|| "Not found — click 'Download Horizon Engine' or set folder in Settings".to_owned()),
+                engine_path.as_deref(),
+                &self.shared,
             );
             status_row(
                 ui,
@@ -600,22 +697,40 @@ impl HorizonOfflineApp {
                 if has_mc {
                     mc_dir.to_string_lossy().into_owned()
                 } else {
-                    "Click 'Download Vanilla Files' to pull from Mojang".to_owned()
+                    "Click 'Download Vanilla MC' to pull from Mojang".to_owned()
                 },
+                Some(mc_dir.as_path()),
+                &self.shared,
+            );
+            status_row(
+                ui,
+                has_java,
+                "Java 25 Runtime",
+                java_home
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "Missing — click 'Download Java 25' (required by horizon-prepare)".to_owned()),
+                java_home.as_deref(),
+                &self.shared,
             );
             status_row(
                 ui,
                 has_res,
                 "Prepared Horizon Data",
                 res_dir
+                    .as_ref()
                     .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "Click 'Prepare Resources' after downloading vanilla files".to_owned()),
+                    .unwrap_or_else(|| "Click 'Prepare Resources' after downloading vanilla files & Java 25".to_owned()),
+                res_dir.as_deref(),
+                &self.shared,
             );
             status_row(
                 ui,
                 true,
                 "Game Directory",
                 self.settings.game_dir.clone(),
+                Some(game_dir.as_path()),
+                &self.shared,
             );
         });
     }
@@ -727,27 +842,29 @@ impl HorizonOfflineApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Open Mods Folder").clicked() {
                     let dir = PathBuf::from(&self.settings.game_dir).join("horizon-mods");
-                    let _ = std::fs::create_dir_all(&dir);
-                    #[cfg(windows)]
-                    let _ = std::process::Command::new("explorer").arg(&dir).spawn();
-                }
-                if ui.button("Add .hmod...").clicked()
-                    && let Some(src) = rfd::FileDialog::new()
-                        .add_filter("Horizon Mod", &["hmod"])
-                        .pick_file()
-                    && let Some(name) = src.file_name()
-                {
-                    let dst = PathBuf::from(&self.settings.game_dir)
-                        .join("horizon-mods")
-                        .join(name);
-                    if let Some(p) = dst.parent() {
-                        let _ = std::fs::create_dir_all(p);
+                    if let Err(err) = open_folder_in_explorer(&dir) {
+                        Self::set_status(&self.shared, err, None);
                     }
-                    if let Err(err) = std::fs::copy(&src, &dst) {
-                        Self::set_status(&self.shared, format!("Copy failed: {err}"), None);
-                    } else {
-                        Self::set_status(&self.shared, format!("Added {}", name.to_string_lossy()), None);
-                        self.refresh_mods();
+                }
+                if ui.button("Add .hmod...").clicked() {
+                    let mut dialog = rfd::FileDialog::new().add_filter("Horizon Mod", &["hmod"]);
+                    let mods_dir = PathBuf::from(&self.settings.game_dir).join("horizon-mods");
+                    if let Some(start) = closest_existing_dir(&mods_dir) {
+                        dialog = dialog.set_directory(start);
+                    }
+                    if let Some(src) = dialog.pick_file()
+                        && let Some(name) = src.file_name()
+                    {
+                        let dst = mods_dir.join(name);
+                        if let Some(p) = dst.parent() {
+                            let _ = std::fs::create_dir_all(p);
+                        }
+                        if let Err(err) = std::fs::copy(&src, &dst) {
+                            Self::set_status(&self.shared, format!("Copy failed: {err}"), None);
+                        } else {
+                            Self::set_status(&self.shared, format!("Added {}", name.to_string_lossy()), None);
+                            self.refresh_mods();
+                        }
                     }
                 }
                 if ui.button("Refresh").clicked() {
@@ -809,85 +926,108 @@ impl HorizonOfflineApp {
         ui.add_space(8.0);
 
         card_frame().show(ui, |ui| {
-            egui::Grid::new("settings_grid")
-                .num_columns(3)
-                .spacing([12.0, 8.0])
-                .show(ui, |ui| {
-                    folder_row(ui, "Game Directory", &mut self.settings.game_dir);
-                    folder_row(ui, "Minecraft Download Dir", &mut self.settings.minecraft_dir);
-                    folder_row(ui, "Custom Horizon Folder", &mut self.settings.horizon_dir);
-                    folder_row(ui, "Prepared Resources Dir", &mut self.settings.resources_dir);
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                egui::Grid::new("settings_grid")
+                    .num_columns(4)
+                    .spacing([10.0, 8.0])
+                    .show(ui, |ui| {
+                        folder_row(ui, "Game Directory", &mut self.settings.game_dir, &self.shared);
+                        folder_row(ui, "Minecraft Download Dir", &mut self.settings.minecraft_dir, &self.shared);
+                        folder_row(ui, "Custom Horizon Folder", &mut self.settings.horizon_dir, &self.shared);
+                        folder_row(ui, "Prepared Resources Dir", &mut self.settings.resources_dir, &self.shared);
+                        folder_row(ui, "Java 25 Home", &mut self.settings.java_home, &self.shared);
 
-                    ui.label("Horizon Engine URL");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.settings.engine_url)
-                            .desired_width(340.0)
-                            .hint_text("https://.../horizon-engine-windows-x64.zip"),
-                    );
-                    ui.label("");
-                    ui.end_row();
+                        ui.label("Horizon Engine URL");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.settings.engine_url)
+                                .desired_width(340.0)
+                                .hint_text("https://.../horizon-engine-windows-x64.zip"),
+                        );
+                        ui.label("");
+                        ui.label("");
+                        ui.end_row();
 
-                    ui.label("Auto-Join Server");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.settings.server_address)
-                            .desired_width(340.0)
-                            .hint_text("optional host:port (offline mode)"),
-                    );
-                    ui.label("");
-                    ui.end_row();
+                        ui.label("Java Runtime Endpoint");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.settings.java_runtime_url)
+                                .desired_width(340.0)
+                                .hint_text("Mojang all.json or Adoptium Java 25 zip URL"),
+                        );
+                        ui.label("");
+                        ui.label("");
+                        ui.end_row();
 
-                    ui.label("Extra Launch Args");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.settings.extra_args)
-                            .desired_width(340.0)
-                            .hint_text("e.g. --render-distance 16"),
-                    );
-                    ui.label("");
-                    ui.end_row();
+                        ui.label("Auto-Join Server");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.settings.server_address)
+                                .desired_width(340.0)
+                                .hint_text("optional host:port (offline mode)"),
+                        );
+                        ui.label("");
+                        ui.label("");
+                        ui.end_row();
 
-                    ui.label("Parallel Downloads");
-                    ui.add(egui::Slider::new(&mut self.settings.download_jobs, 1..=24));
-                    ui.label("");
-                    ui.end_row();
+                        ui.label("Extra Launch Args");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.settings.extra_args)
+                                .desired_width(340.0)
+                                .hint_text("e.g. --render-distance 16"),
+                        );
+                        ui.label("");
+                        ui.label("");
+                        ui.end_row();
 
-                    ui.label("Display");
-                    ui.checkbox(&mut self.settings.fullscreen, "Start in Fullscreen");
-                    ui.label("");
-                    ui.end_row();
-                });
+                        ui.label("Parallel Downloads");
+                        ui.add(egui::Slider::new(&mut self.settings.download_jobs, 1..=24));
+                        ui.label("");
+                        ui.label("");
+                        ui.end_row();
 
-            ui.add_space(10.0);
-            if ui
-                .add(
-                    egui::Button::new(RichText::new("Save Settings").strong().color(Color32::WHITE))
-                        .fill(ACCENT)
-                        .corner_radius(CornerRadius::same(6)),
-                )
-                .clicked()
-            {
-                self.save_current_settings();
-                self.refresh_builds();
-                self.refresh_mods();
-                Self::set_status(&self.shared, "Settings saved.", None);
-            }
+                        ui.label("Display");
+                        ui.checkbox(&mut self.settings.fullscreen, "Start in Fullscreen");
+                        ui.label("");
+                        ui.label("");
+                        ui.end_row();
+                    });
+
+                ui.add_space(10.0);
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new("Save Settings").strong().color(Color32::WHITE))
+                            .fill(ACCENT)
+                            .corner_radius(CornerRadius::same(6)),
+                    )
+                    .clicked()
+                {
+                    self.save_current_settings();
+                    self.refresh_builds();
+                    self.refresh_mods();
+                    Self::set_status(&self.shared, "Settings saved.", None);
+                }
+            });
         });
     }
 }
 
 impl eframe::App for HorizonOfflineApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let (busy, status, progress, logs_snapshot, needs_refresh, prepared_dir) = {
+        let (busy, status, progress, logs_snapshot, needs_refresh, prepared_dir, downloaded_java) = {
             if let Ok(mut g) = self.shared.lock() {
                 let nr = std::mem::take(&mut g.needs_refresh);
                 let pd = g.last_prepared_dir.take();
-                (g.busy, g.status.clone(), g.progress, g.logs.clone(), nr, pd)
+                let jh = g.last_java_home.take();
+                (g.busy, g.status.clone(), g.progress, g.logs.clone(), nr, pd, jh)
             } else {
-                (false, String::new(), 0.0, Vec::new(), false, None)
+                (false, String::new(), 0.0, Vec::new(), false, None, None)
             }
         };
 
         if let Some(dir) = prepared_dir {
             self.settings.resources_dir = dir.to_string_lossy().into_owned();
+            self.save_current_settings();
+        }
+        if let Some(java_dir) = downloaded_java {
+            self.settings.java_home = java_dir.to_string_lossy().into_owned();
             self.save_current_settings();
         }
         if needs_refresh {
@@ -1040,22 +1180,57 @@ fn nav_button(ui: &mut egui::Ui, current: &mut Tab, target: Tab, label: &str) {
     ui.add_space(4.0);
 }
 
-fn status_row(ui: &mut egui::Ui, ok: bool, label: &str, detail: String) {
+fn status_row(
+    ui: &mut egui::Ui,
+    ok: bool,
+    label: &str,
+    detail: String,
+    open_path: Option<&std::path::Path>,
+    shared: &Arc<Mutex<SharedWorker>>,
+) {
     ui.horizontal(|ui| {
         let (dot, color) = if ok { ("●", GREEN) } else { ("●", AMBER) };
         ui.label(RichText::new(dot).color(color));
         ui.label(RichText::new(format!("{label}:")).strong());
         ui.label(RichText::new(detail).color(MUTED).small());
+        if let Some(path) = open_path {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("Open").clicked()
+                    && let Err(err) = open_folder_in_explorer(path)
+                {
+                    HorizonOfflineApp::set_status(shared, err, None);
+                }
+            });
+        }
     });
 }
 
-fn folder_row(ui: &mut egui::Ui, label: &str, value: &mut String) {
+fn folder_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut String,
+    shared: &Arc<Mutex<SharedWorker>>,
+) {
     ui.label(label);
-    ui.add(egui::TextEdit::singleline(value).desired_width(340.0));
-    if ui.button("Browse...").clicked()
-        && let Some(dir) = rfd::FileDialog::new().pick_folder()
+    ui.add(egui::TextEdit::singleline(value).desired_width(320.0));
+    if ui.button("Browse...").clicked() {
+        let mut dialog = rfd::FileDialog::new();
+        if !value.trim().is_empty()
+            && let Some(start) = closest_existing_dir(std::path::Path::new(value.trim()))
+        {
+            dialog = dialog.set_directory(start);
+        }
+        if let Some(dir) = dialog.pick_folder() {
+            *value = dir.to_string_lossy().into_owned();
+        }
+    }
+    if ui
+        .add_enabled(!value.trim().is_empty(), egui::Button::new("Open"))
+        .clicked()
     {
-        *value = dir.to_string_lossy().into_owned();
+        if let Err(err) = open_folder_in_explorer(std::path::Path::new(value.trim())) {
+            HorizonOfflineApp::set_status(shared, err, None);
+        }
     }
     ui.end_row();
 }

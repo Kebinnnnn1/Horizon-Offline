@@ -12,6 +12,8 @@ use serde_json::Value;
 pub const PINNED_MC_VERSION: &str = "26.3";
 pub const DEFAULT_ENGINE_URL: &str =
     "https://horizonofflinefiles.blob.core.windows.net/releases/horizon-engine-windows-x64.zip";
+pub const DEFAULT_JAVA_RUNTIME_URL: &str =
+    "https://piston-meta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -45,7 +47,9 @@ pub struct LauncherSettings {
     pub minecraft_dir: String,
     pub horizon_dir: String,
     pub resources_dir: String,
+    pub java_home: String,
     pub engine_url: String,
+    pub java_runtime_url: String,
     pub server_address: String,
     pub fullscreen: bool,
     pub extra_args: String,
@@ -63,7 +67,9 @@ impl Default for LauncherSettings {
             minecraft_dir: default_minecraft_dir().to_string_lossy().into_owned(),
             horizon_dir: String::new(),
             resources_dir: String::new(),
+            java_home: String::new(),
             engine_url: DEFAULT_ENGINE_URL.to_owned(),
+            java_runtime_url: DEFAULT_JAVA_RUNTIME_URL.to_owned(),
             server_address: String::new(),
             fullscreen: false,
             extra_args: String::new(),
@@ -107,6 +113,111 @@ pub fn default_resources_dir(version: &str) -> PathBuf {
 
 pub fn default_engine_dir() -> PathBuf {
     app_data_dir().join("engine")
+}
+
+pub fn default_java_runtime_dir() -> PathBuf {
+    app_data_dir().join("runtime").join("java-runtime-epsilon")
+}
+
+fn has_java_exe(dir: &Path) -> bool {
+    let bin = if cfg!(windows) { "java.exe" } else { "java" };
+    dir.join("bin").join(bin).is_file()
+}
+
+/// Resolves an installed Java 25 runtime directory (custom setting -> downloaded runtime ->
+/// Horizon Launcher runtime -> JAVA_HOME).
+pub fn detect_java_home(custom_java_home: &str) -> Option<PathBuf> {
+    if !custom_java_home.trim().is_empty() {
+        let p = PathBuf::from(custom_java_home.trim());
+        if has_java_exe(&p) {
+            return Some(p);
+        }
+    }
+
+    let managed = default_java_runtime_dir();
+    if has_java_exe(&managed) {
+        return Some(managed);
+    }
+    if let Ok(rd) = fs::read_dir(&managed) {
+        for entry in rd.flatten().map(|e| e.path()) {
+            if entry.is_dir() && has_java_exe(&entry) {
+                return Some(entry);
+            }
+        }
+    }
+
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let launcher_rt = PathBuf::from(appdata)
+            .join("horizon-launcher")
+            .join("minecraft")
+            .join("runtime")
+            .join("java-runtime-epsilon");
+        if has_java_exe(&launcher_rt) {
+            return Some(launcher_rt);
+        }
+    }
+
+    if let Ok(jh) = std::env::var("JAVA_HOME") {
+        let p = PathBuf::from(jh);
+        if has_java_exe(&p) {
+            return Some(p);
+        }
+    }
+
+    None
+}
+
+/// Normalizes a directory path for Windows Explorer / native folder dialogs:
+/// replaces `/` with `\` and strips any `\\?\` UNC prefix (which causes `explorer.exe`
+/// to fall back to Documents!).
+pub fn normalize_explorer_path(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    if cfg!(windows) {
+        PathBuf::from(stripped.replace('/', "\\"))
+    } else {
+        PathBuf::from(stripped)
+    }
+}
+
+/// Finds the closest existing directory for `path` (used to seed native folder picker dialogs).
+pub fn closest_existing_dir(path: &Path) -> Option<PathBuf> {
+    let mut cur = Some(normalize_explorer_path(path));
+    while let Some(p) = cur {
+        if p.is_dir() {
+            return Some(p);
+        }
+        cur = p.parent().map(Path::to_path_buf);
+    }
+    None
+}
+
+/// Opens the exact target directory in the OS file manager (creating it first if needed so
+/// Windows Explorer never falls back to Documents).
+pub fn open_folder_in_explorer(path: &Path) -> Result<(), String> {
+    let target = if path.is_file() {
+        path.parent().unwrap_or(path)
+    } else {
+        path
+    };
+    fs::create_dir_all(target).map_err(|e| format!("mkdir {}: {e}", target.display()))?;
+    let clean = normalize_explorer_path(
+        &target
+            .canonicalize()
+            .unwrap_or_else(|_| target.to_path_buf()),
+    );
+    #[cfg(windows)]
+    {
+        Command::new("explorer.exe")
+            .arg(&clean)
+            .spawn()
+            .map_err(|e| format!("Failed to open {}: {e}", clean.display()))?;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = Command::new("xdg-open").arg(&clean).spawn();
+    }
+    Ok(())
 }
 
 /// Downloads and extracts `horizon-engine-windows-x64.zip` into `dest_dir` with live progress.
@@ -674,6 +785,7 @@ pub fn run_horizon_prepare(
     minecraft_dir: &Path,
     output_dir: &Path,
     server_jar: Option<&Path>,
+    java_home: Option<&Path>,
     on_log: &(dyn Fn(&str) + Sync),
 ) -> Result<(), String> {
     let prep = build
@@ -695,6 +807,11 @@ pub fn run_horizon_prepare(
         && sjar.is_file()
     {
         cmd.arg("--server-jar").arg(sjar);
+    }
+    if let Some(jh) = java_home
+        && has_java_exe(jh)
+    {
+        cmd.arg("--java-home").arg(jh);
     }
     cmd.current_dir(&build.root)
         .stdout(Stdio::piped())
@@ -811,5 +928,13 @@ mod tests {
         let builds = discover_horizon_builds("", &dir);
         assert!(builds.iter().any(|b| b.kind == "bundled" && b.root == bundled));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn normalize_explorer_path_strips_unc_and_slashes() {
+        let p = normalize_explorer_path(Path::new(r"\\?\C:\Users\Test/horizon-game"));
+        if cfg!(windows) {
+            assert_eq!(p, PathBuf::from(r"C:\Users\Test\horizon-game"));
+        }
     }
 }
