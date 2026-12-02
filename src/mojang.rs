@@ -68,10 +68,14 @@ pub struct DownloadedVersion {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct DownloadOptions {
+pub struct DownloadOptions<'a> {
     pub include_server: bool,
     pub include_assets: bool,
     pub jobs: usize,
+    /// Optional Mojang `manifest_sha1` pinned by Horizon's `research-lock.json`
+    /// (fetches `https://piston-meta.mojang.com/v1/packages/<sha1>/<version>.json` instead of
+    /// a republished manifest whose SHA-1 Horizon doesn't list yet).
+    pub pinned_manifest_sha1: Option<&'a str>,
 }
 
 fn http_agent() -> ureq::Agent {
@@ -453,32 +457,130 @@ fn run_batch(
     Ok(())
 }
 
+/// Builds Mojang's official Piston Meta package URL for a pinned version JSON SHA-1.
+pub fn pinned_version_json_url(version_id: &str, manifest_sha1: &str) -> String {
+    format!("https://piston-meta.mojang.com/v1/packages/{manifest_sha1}/{version_id}.json")
+}
+
+/// Ensures `out_dir/versions/<version_id>/<version_id>.json`, its pinned `assetIndex`, and any
+/// missing asset objects match `manifest_sha1` from Horizon's `research-lock.json`.
+pub fn sync_pinned_version_manifest(
+    version_id: &str,
+    manifest_sha1: &str,
+    out_dir: &Path,
+    jobs: usize,
+    cancel: &AtomicBool,
+    on_log: &(dyn Fn(&str) + Sync),
+) -> Result<PathBuf, String> {
+    let agent = http_agent();
+    let version_dir = out_dir.join("versions").join(version_id);
+    let version_json = version_dir.join(format!("{version_id}.json"));
+    let url = pinned_version_json_url(version_id, manifest_sha1);
+
+    on_log(&format!(
+        "Syncing Horizon-pinned Mojang {version_id}.json ({manifest_sha1})..."
+    ));
+    download_verified_file(
+        &agent,
+        &DownloadItem {
+            url,
+            dest: version_json.clone(),
+            sha1: manifest_sha1.to_owned(),
+            size: None,
+        },
+        cancel,
+    )?;
+
+    let meta_bytes =
+        fs::read(&version_json).map_err(|e| format!("read {}: {e}", version_json.display()))?;
+    let meta: Value =
+        serde_json::from_slice(&meta_bytes).map_err(|e| format!("parse {version_id}.json: {e}"))?;
+
+    if let Some(idx_obj) = meta.get("assetIndex").and_then(Value::as_object)
+        && let (Some(idx_id), Some(idx_url)) = (
+            idx_obj.get("id").and_then(Value::as_str),
+            idx_obj.get("url").and_then(Value::as_str),
+        )
+    {
+        let idx_path = out_dir
+            .join("assets")
+            .join("indexes")
+            .join(format!("{idx_id}.json"));
+        let idx_sha1 = idx_obj
+            .get("sha1")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let dl_idx = download_verified_file(
+            &agent,
+            &DownloadItem {
+                url: idx_url.to_owned(),
+                dest: idx_path.clone(),
+                sha1: idx_sha1,
+                size: idx_obj.get("size").and_then(Value::as_u64),
+            },
+            cancel,
+        )?;
+        if dl_idx {
+            on_log(&format!(
+                "[OK] Synced matching asset index {idx_id}.json for pinned {version_id}."
+            ));
+        }
+        // Only fetch any missing delta asset objects if the user already has assets/objects.
+        if out_dir.join("assets").join("objects").is_dir() {
+            let idx_bytes =
+                fs::read(&idx_path).map_err(|e| format!("read {}: {e}", idx_path.display()))?;
+            let idx_val: Value = serde_json::from_slice(&idx_bytes)
+                .map_err(|e| format!("parse asset index: {e}"))?;
+            let assets = collect_asset_downloads(&idx_val, out_dir);
+            let noop = |_: &str, _: usize, _: usize| {};
+            run_batch(&assets, "Delta assets", jobs, cancel, &noop, on_log)?;
+        }
+    }
+
+    Ok(version_json)
+}
+
 /// Downloads a complete official vanilla Minecraft version directly from Mojang's official endpoints.
 pub fn download_minecraft_version(
     version_id: &str,
     out_dir: &Path,
     manifest: Option<&VersionManifest>,
-    opts: DownloadOptions,
+    opts: DownloadOptions<'_>,
     cancel: &AtomicBool,
     on_progress: &(dyn Fn(&str, usize, usize) + Sync),
     on_log: &(dyn Fn(&str) + Sync),
 ) -> Result<DownloadedVersion, String> {
     fs::create_dir_all(out_dir).map_err(|e| format!("mkdir {}: {e}", out_dir.display()))?;
-    let owned_manifest;
-    let manifest_ref = match manifest {
-        Some(m) => m,
-        None => {
-            on_log(&format!("Fetching Mojang manifest ({MANIFEST_URL})..."));
-            owned_manifest = fetch_manifest()?;
-            &owned_manifest
-        }
-    };
 
-    let entry = manifest_ref
-        .versions
-        .iter()
-        .find(|v| v.id == version_id)
-        .ok_or_else(|| format!("Minecraft version '{version_id}' not found in Mojang manifest."))?;
+    let (json_url, json_sha1) = if let Some(pinned_sha) = opts.pinned_manifest_sha1 {
+        on_log(&format!(
+            "Using Horizon-pinned Mojang {version_id}.json ({pinned_sha})..."
+        ));
+        (
+            pinned_version_json_url(version_id, pinned_sha),
+            pinned_sha.to_owned(),
+        )
+    } else {
+        let owned_manifest;
+        let manifest_ref = match manifest {
+            Some(m) => m,
+            None => {
+                on_log(&format!("Fetching Mojang manifest ({MANIFEST_URL})..."));
+                owned_manifest = fetch_manifest()?;
+                &owned_manifest
+            }
+        };
+
+        let entry = manifest_ref
+            .versions
+            .iter()
+            .find(|v| v.id == version_id)
+            .ok_or_else(|| {
+                format!("Minecraft version '{version_id}' not found in Mojang manifest.")
+            })?;
+        (entry.url.clone(), entry.sha1.clone())
+    };
 
     let agent = http_agent();
     let version_dir = out_dir.join("versions").join(version_id);
@@ -488,9 +590,9 @@ pub fn download_minecraft_version(
     download_verified_file(
         &agent,
         &DownloadItem {
-            url: entry.url.clone(),
+            url: json_url,
             dest: version_json.clone(),
-            sha1: entry.sha1.clone(),
+            sha1: json_sha1,
             size: None,
         },
         cancel,

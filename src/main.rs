@@ -13,8 +13,8 @@ use horizon::{
     HorizonBuild, LauncherSettings, ModInfo, PINNED_MC_VERSION, closest_existing_dir,
     default_engine_dir, default_java_runtime_dir, default_resources_dir, detect_java_home,
     discover_horizon_builds, download_horizon_engine, exe_dir, launch_horizon_client,
-    load_settings, open_folder_in_explorer, run_horizon_prepare, save_settings,
-    scan_installed_mods, set_mod_enabled,
+    load_settings, open_folder_in_explorer, read_research_lock_pin, run_horizon_prepare,
+    save_settings, scan_installed_mods, set_mod_enabled,
 };
 use mojang::{
     DEFAULT_JAVA_COMPONENT, DownloadOptions, VersionManifest, download_java_runtime,
@@ -214,14 +214,23 @@ impl HorizonOfflineApp {
         let shared = Arc::clone(&self.shared);
         let cancel = Arc::clone(&self.cancel);
         let out_dir = PathBuf::from(&self.settings.minecraft_dir);
-        let opts = DownloadOptions {
-            include_server: self.settings.include_server,
-            include_assets: self.settings.include_assets,
-            jobs: self.settings.download_jobs.clamp(1, 24),
-        };
+        let pinned_sha1 = self
+            .current_build()
+            .and_then(|b| read_research_lock_pin(&b.root))
+            .filter(|pin| pin.version == version_id)
+            .map(|pin| pin.manifest_sha1);
+        let include_server = self.settings.include_server;
+        let include_assets = self.settings.include_assets;
+        let jobs = self.settings.download_jobs.clamp(1, 24);
         let manifest = self.shared.lock().ok().and_then(|g| g.manifest.clone());
 
         thread::spawn(move || {
+            let opts = DownloadOptions {
+                include_server,
+                include_assets,
+                jobs,
+                pinned_manifest_sha1: pinned_sha1.as_deref(),
+            };
             let on_progress = |stage: &str, done: usize, total: usize| {
                 let frac = if total > 0 {
                     done as f32 / total as f32
@@ -421,6 +430,7 @@ impl HorizonOfflineApp {
         let server_jar = mc_dir.join("versions").join(&ver).join("server.jar");
 
         self.save_current_settings();
+        self.cancel.store(false, Ordering::Relaxed);
         self.show_logs = true;
         if let Ok(mut g) = self.shared.lock() {
             g.busy = true;
@@ -429,7 +439,9 @@ impl HorizonOfflineApp {
         }
 
         let shared = Arc::clone(&self.shared);
+        let cancel = Arc::clone(&self.cancel);
         let java_home = detect_java_home(&self.settings.java_home);
+        let jobs = self.settings.download_jobs.clamp(1, 24);
         thread::spawn(move || {
             let on_log = |line: &str| {
                 Self::push_log(&shared, line.to_owned());
@@ -441,6 +453,8 @@ impl HorizonOfflineApp {
                 &out_dir,
                 server_jar.is_file().then_some(server_jar.as_path()),
                 java_home.as_deref(),
+                jobs,
+                &cancel,
                 &on_log,
             );
             if let Ok(mut g) = shared.lock() {

@@ -12,8 +12,37 @@ use serde_json::Value;
 pub const PINNED_MC_VERSION: &str = "26.3";
 pub const DEFAULT_ENGINE_URL: &str =
     "https://horizonofflinefiles.blob.core.windows.net/releases/horizon-engine-windows-x64.zip";
-pub const DEFAULT_JAVA_RUNTIME_URL: &str =
-    "https://piston-meta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
+pub const DEFAULT_JAVA_RUNTIME_URL: &str = crate::mojang::JAVA_RUNTIMES_URL;
+
+#[derive(Clone, Debug)]
+pub struct ResearchLockPin {
+    pub version: String,
+    pub manifest_sha1: String,
+    pub accepted_manifest_sha1: Vec<String>,
+}
+
+/// Reads Horizon's `research-lock.json` beside the selected Horizon build to learn the exact
+/// pinned Mojang `manifest_sha1` (and accepted republished SHA-1s).
+pub fn read_research_lock_pin(build_root: &Path) -> Option<ResearchLockPin> {
+    let raw = fs::read_to_string(build_root.join("research-lock.json")).ok()?;
+    let val: Value = serde_json::from_str(&raw).ok()?;
+    let mc = val.get("minecraft")?.as_object()?;
+    let version = mc.get("version")?.as_str()?.to_owned();
+    let manifest_sha1 = mc.get("manifest_sha1")?.as_str()?.to_ascii_lowercase();
+    let mut accepted = vec![manifest_sha1.clone()];
+    if let Some(arr) = mc.get("accepted_manifest_sha1").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                accepted.push(s.to_ascii_lowercase());
+            }
+        }
+    }
+    Some(ResearchLockPin {
+        version,
+        manifest_sha1,
+        accepted_manifest_sha1: accepted,
+    })
+}
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -786,6 +815,8 @@ pub fn run_horizon_prepare(
     output_dir: &Path,
     server_jar: Option<&Path>,
     java_home: Option<&Path>,
+    jobs: usize,
+    cancel: &std::sync::atomic::AtomicBool,
     on_log: &(dyn Fn(&str) + Sync),
 ) -> Result<(), String> {
     let prep = build
@@ -794,6 +825,46 @@ pub fn run_horizon_prepare(
         .filter(|p| p.is_file())
         .ok_or_else(|| "horizon-prepare.exe was not found next to the selected Horizon build.".to_owned())?;
     fs::create_dir_all(output_dir).map_err(|e| format!("mkdir {}: {e}", output_dir.display()))?;
+
+    // If Mojang republished a newer version JSON (not listed in research-lock.json yet),
+    // automatically fetch Horizon's exact pinned Mojang version JSON & matching asset index
+    // so `horizon-prepare` succeeds without any manual steps.
+    if let Some(pin) = read_research_lock_pin(&build.root) {
+        let local_json = minecraft_dir
+            .join("versions")
+            .join(&pin.version)
+            .join(format!("{}.json", pin.version));
+        let accepted = crate::mojang::sha1_hex(&local_json)
+            .map(|sha| pin.accepted_manifest_sha1.iter().any(|a| a == &sha))
+            .unwrap_or(false);
+        if !accepted {
+            on_log(&format!(
+                "[INFO] {} does not match Horizon's pinned manifest SHA-1; fetching Mojang's pinned {}...",
+                local_json.display(),
+                pin.manifest_sha1
+            ));
+            let pinned_json = crate::mojang::sync_pinned_version_manifest(
+                &pin.version,
+                &pin.manifest_sha1,
+                minecraft_dir,
+                jobs,
+                cancel,
+                on_log,
+            )?;
+            // Also place the pinned manifest directly in Horizon's `.local/minecraft/<ver>/manifest.json`
+            // if a stale copy existed there.
+            let cached_manifest = build
+                .root
+                .join(".local")
+                .join("minecraft")
+                .join(&pin.version)
+                .join("manifest.json");
+            if let Some(parent) = cached_manifest.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = fs::copy(&pinned_json, &cached_manifest);
+        }
+    }
 
     let mut cmd = Command::new(prep);
     cmd.arg("--prepare")
