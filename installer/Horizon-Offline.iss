@@ -50,6 +50,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a &Desktop shortcut"; GroupDescription: "Additional shortcuts:"
+Name: "lanfirewall"; Description: "Allow Horizon LAN multiplayer in Windows &Firewall (recommended)"; GroupDescription: "Networking:"
 
 [Files]
 Source: "{#LauncherExe}"; DestDir: "{app}"; Flags: ignoreversion
@@ -57,6 +58,7 @@ Source: "..\scripts\fetch-minecraft.ps1"; DestDir: "{app}\scripts"; Flags: ignor
 Source: "..\scripts\setup-offline.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "..\scripts\build-local-sdk.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "..\scripts\launch-offline.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
+Source: "..\scripts\allow-lan-firewall.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 #ifdef PayloadDir
@@ -69,4 +71,5 @@ Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\scripts\allow-lan-firewall.ps1"" -AppDir ""{app}"""; StatusMsg: "Allowing Horizon LAN multiplayer in Windows Firewall..."; Flags: runhidden waituntilterminated skipifsilent; Tasks: lanfirewall
 Filename: "{app}\{#AppExeName}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent

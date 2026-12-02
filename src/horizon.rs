@@ -46,6 +46,124 @@ pub fn read_research_lock_pin(build_root: &Path) -> Option<ResearchLockPin> {
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const ALLOW_LAN_SCRIPT: &str = include_str!("../scripts/allow-lan-firewall.ps1");
+
+/// Best-effort detection of this PC's primary LAN IPv4 address (no packets are sent;
+/// UDP `connect` queries the OS routing table so it works even offline on a local router).
+pub fn detect_lan_ipv4() -> Option<String> {
+    use std::net::{IpAddr, UdpSocket};
+    for probe in ["8.8.8.8:80", "192.168.0.1:80", "10.0.0.1:80", "172.16.0.1:80"] {
+        if let Ok(sock) = UdpSocket::bind("0.0.0.0:0")
+            && sock.connect(probe).is_ok()
+            && let Ok(addr) = sock.local_addr()
+            && let IpAddr::V4(v4) = addr.ip()
+            && !v4.is_loopback()
+            && !v4.is_unspecified()
+        {
+            return Some(v4.to_string());
+        }
+    }
+    None
+}
+
+/// Checks whether the Windows Defender Firewall rule for Horizon LAN discovery is present.
+pub fn check_lan_firewall_ready() -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = Command::new("netsh");
+        cmd.args([
+            "advfirewall",
+            "firewall",
+            "show",
+            "rule",
+            "name=Horizon Offline LAN Discovery (UDP 4445)",
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+        cmd.status().map(|s| s.success()).unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
+/// Adds Windows Defender Firewall inbound allow rules for `horizon-client.exe` (bundled,
+/// downloaded engine, and optional custom build) and UDP port 4445 (LAN discovery) across all
+/// network profiles. Self-elevates via UAC only when not already running as Administrator.
+pub fn configure_lan_firewall(
+    app_dir: &Path,
+    extra_client_exe: Option<&Path>,
+    on_log: &(dyn Fn(&str) + Sync),
+) -> Result<(), String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (app_dir, extra_client_exe);
+        on_log("[OK] Windows Firewall configuration is only needed on Windows.");
+        return Ok(());
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+
+        let bundled_script = app_dir.join("scripts").join("allow-lan-firewall.ps1");
+        let script_path = if bundled_script.is_file() {
+            bundled_script
+        } else {
+            let fallback = app_data_dir().join("allow-lan-firewall.ps1");
+            if let Some(parent) = fallback.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+            }
+            fs::write(&fallback, ALLOW_LAN_SCRIPT)
+                .map_err(|e| format!("write {}: {e}", fallback.display()))?;
+            fallback
+        };
+
+        on_log("Configuring Windows Defender Firewall rules for Horizon LAN multiplayer (TCP + UDP 4445)...");
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+        ])
+        .arg(&script_path)
+        .arg("-AppDir")
+        .arg(app_dir);
+        if let Some(exe) = extra_client_exe {
+            cmd.arg("-ExtraClientExe").arg(exe);
+        }
+        cmd.stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW);
+
+        let output = cmd
+            .output()
+            .map_err(|e| format!("Failed to run firewall helper: {e}"))?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        for line in stdout.lines().chain(stderr.lines()) {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() {
+                on_log(trimmed);
+            }
+        }
+        if !output.status.success() {
+            return Err(format!(
+                "Firewall setup exited with {} (did you cancel the UAC prompt?).",
+                output.status
+            ));
+        }
+        on_log("[OK] Windows Firewall now allows Horizon LAN hosting & discovery (UDP 4445).");
+        Ok(())
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HorizonBuild {
@@ -1074,5 +1192,13 @@ mod tests {
         fs::write(dir.join("horizon-resources.json"), b"{}").unwrap();
         assert!(has_prepared_resources(&dir));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detect_lan_ipv4_never_returns_loopback() {
+        if let Some(ip) = detect_lan_ipv4() {
+            assert!(!ip.starts_with("127."));
+            assert_ne!(ip, "0.0.0.0");
+        }
     }
 }

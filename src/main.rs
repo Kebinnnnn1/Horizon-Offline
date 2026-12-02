@@ -10,11 +10,12 @@ use std::thread;
 
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
 use horizon::{
-    HorizonBuild, LauncherSettings, ModInfo, PINNED_MC_VERSION, closest_existing_dir,
-    default_engine_dir, default_java_runtime_dir, default_resources_dir, detect_java_home,
-    discover_horizon_builds, download_horizon_engine, exe_dir, has_prepared_resources,
-    launch_horizon_client, load_settings, open_folder_in_explorer, read_research_lock_pin,
-    run_horizon_prepare, save_settings, scan_installed_mods, set_mod_enabled,
+    HorizonBuild, LauncherSettings, ModInfo, PINNED_MC_VERSION, check_lan_firewall_ready,
+    closest_existing_dir, configure_lan_firewall, default_engine_dir, default_java_runtime_dir,
+    default_resources_dir, detect_java_home, detect_lan_ipv4, discover_horizon_builds,
+    download_horizon_engine, exe_dir, has_prepared_resources, launch_horizon_client, load_settings,
+    open_folder_in_explorer, read_research_lock_pin, run_horizon_prepare, save_settings,
+    scan_installed_mods, set_mod_enabled,
 };
 use mojang::{
     DEFAULT_JAVA_COMPONENT, DownloadOptions, VersionManifest, download_java_runtime,
@@ -56,6 +57,8 @@ struct SharedWorker {
     needs_refresh: bool,
     last_prepared_dir: Option<PathBuf>,
     last_java_home: Option<PathBuf>,
+    lan_firewall_ok: bool,
+    lan_ip: Option<String>,
 }
 
 impl Default for SharedWorker {
@@ -69,6 +72,8 @@ impl Default for SharedWorker {
             needs_refresh: false,
             last_prepared_dir: None,
             last_java_home: None,
+            lan_firewall_ok: false,
+            lan_ip: None,
         }
     }
 }
@@ -106,7 +111,63 @@ impl HorizonOfflineApp {
             cancel: Arc::new(AtomicBool::new(false)),
         };
         app.spawn_manifest_fetch(cc.egui_ctx.clone(), true);
+        app.spawn_lan_probe(cc.egui_ctx.clone());
         app
+    }
+
+    fn spawn_lan_probe(&self, ctx: egui::Context) {
+        let shared = Arc::clone(&self.shared);
+        thread::spawn(move || {
+            let ip = detect_lan_ipv4();
+            let fw_ok = check_lan_firewall_ready();
+            if let Ok(mut g) = shared.lock() {
+                g.lan_ip = ip;
+                g.lan_firewall_ok = fw_ok;
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn spawn_allow_lan_firewall(&mut self, ctx: egui::Context) {
+        if self.shared.lock().map(|g| g.busy).unwrap_or(true) {
+            return;
+        }
+        self.show_logs = true;
+        if let Ok(mut g) = self.shared.lock() {
+            g.busy = true;
+            g.progress = 0.25;
+            g.status = "Configuring Windows Firewall for Horizon LAN multiplayer...".to_owned();
+        }
+        let shared = Arc::clone(&self.shared);
+        let app_dir = exe_dir();
+        let extra_exe = self.current_build().map(|b| b.client_exe.clone());
+
+        thread::spawn(move || {
+            let on_log = |line: &str| {
+                Self::push_log(&shared, line.to_owned());
+                ctx.request_repaint();
+            };
+            let res = configure_lan_firewall(&app_dir, extra_exe.as_deref(), &on_log);
+            let fw_ok = check_lan_firewall_ready();
+            let ip = detect_lan_ipv4();
+            if let Ok(mut g) = shared.lock() {
+                g.busy = false;
+                g.lan_firewall_ok = fw_ok;
+                g.lan_ip = ip;
+                match res {
+                    Ok(()) => {
+                        g.status = "Windows Firewall updated — LAN hosting & discovery allowed!".to_owned();
+                        g.progress = 1.0;
+                    }
+                    Err(err) => {
+                        g.status = format!("Firewall setup failed: {err}");
+                        g.progress = 0.0;
+                        g.logs.push(format!("[ERROR] {err}"));
+                    }
+                }
+            }
+            ctx.request_repaint();
+        });
     }
 
     fn push_log(shared: &Arc<Mutex<SharedWorker>>, line: impl Into<String>) {
@@ -675,6 +736,27 @@ impl HorizonOfflineApp {
                 if ui.add_enabled(!busy, eng_btn).clicked() {
                     self.spawn_download_engine(ctx.clone());
                 }
+
+                let lan_fw_ok = self.shared.lock().map(|g| g.lan_firewall_ok).unwrap_or(false);
+                let lan_btn = egui::Button::new(
+                    RichText::new(if lan_fw_ok {
+                        "Re-apply LAN Firewall"
+                    } else {
+                        "Allow LAN (Firewall)"
+                    })
+                    .strong()
+                    .color(if lan_fw_ok { TEXT } else { Color32::WHITE }),
+                )
+                .fill(if lan_fw_ok {
+                    Color32::from_rgb(36, 43, 61)
+                } else {
+                    AMBER
+                })
+                .min_size(Vec2::new(150.0, 36.0))
+                .corner_radius(CornerRadius::same(8));
+                if ui.add_enabled(!busy, lan_btn).clicked() {
+                    self.spawn_allow_lan_firewall(ctx.clone());
+                }
             });
         });
 
@@ -752,6 +834,34 @@ impl HorizonOfflineApp {
                 Some(game_dir.as_path()),
                 &self.shared,
             );
+
+            let (lan_fw_ok, lan_ip) = self
+                .shared
+                .lock()
+                .map(|g| (g.lan_firewall_ok, g.lan_ip.clone()))
+                .unwrap_or((false, None));
+            ui.horizontal(|ui| {
+                let (dot, color) = if lan_fw_ok { ("●", GREEN) } else { ("●", AMBER) };
+                ui.label(RichText::new(dot).color(color));
+                ui.label(RichText::new("LAN Multiplayer").strong());
+                ui.label(RichText::new("—").color(MUTED));
+                let summary = match (&lan_ip, lan_fw_ok) {
+                    (Some(ip), true) => format!("Firewall allowed · Your LAN IP: {ip} (Direct Connect: {ip}:<port>)"),
+                    (Some(ip), false) => format!("Firewall not set · Your LAN IP: {ip} — click 'Allow LAN'"),
+                    (None, true) => "Firewall allowed (UDP 4445 + TCP)".to_owned(),
+                    (None, false) => "Firewall not set — click 'Allow LAN' so other PCs can see & join your world".to_owned(),
+                };
+                ui.label(RichText::new(summary).color(MUTED).small());
+                if let Some(ip) = lan_ip
+                    && ui.small_button("Copy IP").clicked()
+                {
+                    ctx.copy_text(ip.clone());
+                    Self::set_status(&self.shared, format!("Copied LAN IP {ip} to clipboard."), None);
+                }
+                if ui.add_enabled(!busy, egui::Button::new("Allow LAN").small()).clicked() {
+                    self.spawn_allow_lan_firewall(ctx.clone());
+                }
+            });
         });
     }
 
