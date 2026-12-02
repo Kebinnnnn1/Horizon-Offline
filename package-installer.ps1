@@ -93,7 +93,7 @@ try {
                 Copy-Item -Force $src (Join-Path $payloadHorizon $f)
             }
         }
-        foreach ($d in @("exporters", "LICENSES")) {
+        foreach ($d in @("crates", "exporters", "LICENSES", "mods")) {
             $src = Join-Path $engineSrc $d
             if (Test-Path $src) {
                 Copy-Item -Recurse -Force $src (Join-Path $payloadHorizon $d)
