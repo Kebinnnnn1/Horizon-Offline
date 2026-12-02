@@ -1,100 +1,64 @@
-# Horizon Offline
+# Horizon Offline Launcher
 
-Offline setup toolkit and Windows Inno Setup installer for the official **Horizon Launcher**.
+Standalone Windows GUI launcher for **Horizon** with **offline play**, built-in **official Mojang vanilla downloader**, **mod manager**, and an **Inno Setup 6** release installer.
 
-- Enables offline play (`dev_offline: true`) without requiring a Microsoft login to launch.
-- Supports custom offline usernames, non-destructive migration from a legacy `horizon-game` folder, and building a local offline developer SDK (`HORIZON_LAUNCHER_DEVELOPER_SDK`) so native Horizon mods compile without GitHub SDK downloads.
-- Includes an **Inno Setup 6** installer and automated **GitHub Actions** release pipeline.
-- **No copyrighted Minecraft files are bundled or hosted.** Players prepare resources from their own local Minecraft `26.3` installation using `horizon-prepare`.
+- **Offline Play** — launch Horizon directly with a custom username (`--name` + `horizon-player.txt`), no Microsoft login required, and no console window popup.
+- **Official Vanilla Endpoints** — pulls Minecraft versions, client/server JARs, OS-filtered Windows libraries, and asset objects directly from Mojang's official endpoints (`piston-meta.mojang.com` and `resources.download.minecraft.net`) with SHA-1 verification and parallel resumable downloads.
+- **Horizon Integration** — auto-detects installed Horizon builds (bundled `horizon/`, official Horizon Launcher versions including `native-*` / `developer-*` builds, or local checkouts) and runs `horizon-prepare` directly from the UI.
+- **Mod Manager** — toggle `.hmod` mods (`horizon-mods.txt`), add `.hmod` files, and open your mods folder.
+- **Zero copyrighted Minecraft files are bundled or redistributed.**
 
 ---
 
 ## Install (Windows)
 
-1. Download `Horizon-Offline-Setup-<version>.exe` from [Releases](https://github.com/Kebinnnnn1/Horizon-Offline/releases).
-2. Run the installer (per-user install to `%LOCALAPPDATA%\Programs\Horizon-Offline`, no admin required).
-3. Ensure `horizon-launcher.exe` is installed in `%LOCALAPPDATA%\Programs\HorizonLauncher\` (or beside the installed scripts).
-4. Launch **Horizon Offline** from the Start Menu or Desktop shortcut.
+1. Download `Horizon-Offline-Setup-<version>.exe` (installer) or `HorizonOffline.exe` (portable) from [Releases](https://github.com/Kebinnnnn1/Horizon-Offline/releases).
+2. Run **Horizon Offline Launcher**.
+3. On the **Play** tab:
+   - Enter your **Offline Username** and select your **Horizon Build** (or set a custom Horizon folder in **Settings**).
+   - Click **Download Vanilla Files** to pull official Minecraft `26.3` directly from Mojang (or pick any version in the **Minecraft Versions** tab).
+   - Click **Prepare Resources** once to extract Horizon's `26.3` data with `horizon-prepare`.
+   - Click **Play Offline**.
 
 ---
 
-## Manual / CLI Usage
+## Build From Source
 
-### Enable Offline Mode
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\setup-offline.ps1
-```
-
-Optional flags:
-- `-OfflineName PlayerName` — set a custom offline username (`3–16` letters, digits, or `_`).
-- `-MigrateGameDir "$env:USERPROFILE\horizon-game"` — copy existing `saves`, `shaderpacks`, `options.txt`, and mods into `%APPDATA%\horizon` (keeps original folder intact).
-- `-InstallRustToolchain` — install Horizon Launcher's pinned Rust `1.99.1-x86_64-pc-windows-gnu` toolchain.
-- `-DeveloperSdk "C:\path\to\developer-sdk"` — set `HORIZON_LAUNCHER_DEVELOPER_SDK` for offline native-mod builds.
-
-### Build an Offline Developer SDK (for Native Mods)
-If you have a local Horizon source checkout and want native mods to compile completely offline:
+Requires Python 3.11+ and PyInstaller (uses only the Python standard library — no extra runtime dependencies).
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\build-local-sdk.ps1 -HorizonCheckout "C:\path\to\Horizon" -AllowWarnings
+# Run unit tests and build dist\HorizonOffline.exe
+powershell -ExecutionPolicy Bypass -File .\build-launcher.ps1
+
+# Build the Windows Inno Setup installer (requires Inno Setup 6)
+"C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=0.1.0 installer\Horizon-Offline.iss
 ```
 
-This compiles the prebuilt SDK with Horizon Launcher's pinned Rust GNU toolchain and saves `HORIZON_LAUNCHER_DEVELOPER_SDK` automatically.
-
-### Fetch Official Vanilla Minecraft Versions (Mojang Piston Meta)
-Pull any official Minecraft release or snapshot directly from Mojang's official endpoints (`piston-meta.mojang.com` and `resources.download.minecraft.net`), with SHA-1 verification and parallel resumable downloads:
+To bundle a local Horizon binary folder (`horizon-client.exe`, `horizon-prepare.exe`, `horizon-wasm-std.wasm`) into a custom installer build:
 
 ```powershell
-# List recent releases (or -Type snapshot / -Type all)
-powershell -ExecutionPolicy Bypass -File .\scripts\fetch-minecraft.ps1 -ListVersions
-
-# Download a specific version (client JAR, optional server JAR, Windows libraries, and assets)
-powershell -ExecutionPolicy Bypass -File .\scripts\fetch-minecraft.ps1 -Version 26.3 -IncludeServer -OutDir "$env:APPDATA\horizon-launcher\minecraft"
+"C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=0.1.0 /DPayloadDir=installer\payload installer\Horizon-Offline.iss
 ```
 
-Useful flags: `-IncludeServer` (also downloads `server.jar`), `-NoAssets` (skip `assets/objects`), `-Jobs 12` (parallel download workers).
-
-### Launch Offline
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\launch-offline.ps1
-```
-
----
-
-## Building a Release Installer
-
-### Automatic (GitHub Actions)
-Push a version tag to build and attach `Horizon-Offline-Setup-<version>.exe` + `SHA256SUMS.txt` to GitHub Releases:
+### Automated GitHub Releases
+Push a `v*` tag to automatically test, build `HorizonOffline.exe`, compile `Horizon-Offline-Setup-<version>.exe`, generate `SHA256SUMS.txt`, and publish a GitHub Release:
 
 ```sh
 git tag v0.1.0
 git push origin v0.1.0
 ```
 
-You can also trigger a test build anytime from **Actions → Release Installer → Run workflow**.
-
-### Local (Inno Setup 6)
-```powershell
-"C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=0.1.0 installer\Horizon-Offline.iss
-```
-
-To bundle a local payload folder (e.g., `horizon-launcher.exe`) into a private installer build:
-```powershell
-"C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=0.1.0 /DPayloadDir=installer\payload installer\Horizon-Offline.iss
-```
-
 ---
 
-## Repository Layout
+## CLI Utilities (`scripts/`)
 
-```text
-.github/workflows/release.yml   # CI workflow compiling the Inno Setup installer on tags
-installer/Horizon-Offline.iss   # Inno Setup 6 installer definition
-scripts/setup-offline.ps1       # Configures dev_offline, offline name, SDK env var, and migration
-scripts/build-local-sdk.ps1     # Builds a local offline developer SDK from a Horizon checkout
-scripts/fetch-minecraft.ps1     # Pulls official Minecraft versions & assets from Mojang Piston Meta
-scripts/launch-offline.ps1      # Launches Horizon Launcher in offline mode
-```
+| Script | Purpose |
+| --- | --- |
+| `scripts/fetch-minecraft.ps1` | CLI downloader for official Mojang Piston Meta versions, libraries & assets |
+| `scripts/setup-offline.ps1` | Configures `dev_offline: true`, offline username & SDK env var |
+| `scripts/build-local-sdk.ps1` | Builds a local offline developer SDK (`tools/prebuilt_game.py`) for native mods |
+| `scripts/launch-offline.ps1` | Launches Horizon in offline mode from CLI |
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Minecraft is a trademark of Mojang AB / Microsoft Corporation; this project does not distribute any Mojang game files or assets.
+MIT — see [LICENSE](LICENSE). Minecraft is a trademark of Mojang AB / Microsoft Corporation; this project does not ship or host any Mojang game files or assets.

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Installer version (e.g. 0.1.0)"
+        description: "Release version (e.g. 0.1.0)"
         required: false
         default: "0.1.0"
 
@@ -15,13 +15,18 @@ permissions:
   contents: write
 
 jobs:
-  build-installer:
-    name: Build Windows Installer (Inno Setup)
+  build-release:
+    name: Build HorizonOffline.exe & Windows Installer
     runs-on: windows-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
 
       - name: Resolve version
         id: version
@@ -35,7 +40,11 @@ jobs:
             $ver = "0.1.0"
           }
           "value=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          Write-Host "Building Horizon-Offline Installer v$ver"
+          Write-Host "Building Horizon Offline Launcher v$ver"
+
+      - name: Run Python unit tests
+        shell: pwsh
+        run: python -m unittest discover -s tests -v
 
       - name: Validate PowerShell scripts
         shell: pwsh
@@ -52,6 +61,15 @@ jobs:
             throw ($errors -join "`n")
           }
           Write-Host "All PowerShell scripts parsed cleanly."
+
+      - name: Build HorizonOffline.exe (PyInstaller)
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip pyinstaller
+          pyinstaller --noconfirm --clean --onefile --windowed --name HorizonOffline main.py
+          if (-not (Test-Path "dist\HorizonOffline.exe")) {
+            throw "dist\HorizonOffline.exe was not created."
+          }
 
       - name: Ensure Inno Setup 6 is available
         shell: pwsh
@@ -74,20 +92,27 @@ jobs:
             throw "ISCC failed with exit code $LASTEXITCODE"
           }
 
-          $exe = "installer\Output\Horizon-Offline-Setup-$ver.exe"
-          if (-not (Test-Path $exe)) {
-            throw "Expected installer not found: $exe"
+          $setupExe = "installer\Output\Horizon-Offline-Setup-$ver.exe"
+          $portableExe = "dist\HorizonOffline.exe"
+          if (-not (Test-Path $setupExe)) {
+            throw "Expected installer not found: $setupExe"
           }
-          $hash = (Get-FileHash -Algorithm SHA256 -Path $exe).Hash.ToLowerInvariant()
-          "$hash  $(Split-Path -Leaf $exe)" | Set-Content -Path "installer\Output\SHA256SUMS.txt" -Encoding ASCII
+
+          $lines = @()
+          foreach ($file in @($setupExe, $portableExe)) {
+            $hash = (Get-FileHash -Algorithm SHA256 -Path $file).Hash.ToLowerInvariant()
+            $lines += "$hash  $(Split-Path -Leaf $file)"
+          }
+          $lines | Set-Content -Path "installer\Output\SHA256SUMS.txt" -Encoding ASCII
           Get-Content "installer\Output\SHA256SUMS.txt"
 
-      - name: Upload installer artifact
+      - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Horizon-Offline-Setup-${{ steps.version.outputs.value }}
+          name: Horizon-Offline-${{ steps.version.outputs.value }}
           path: |
             installer/Output/Horizon-Offline-Setup-${{ steps.version.outputs.value }}.exe
+            dist/HorizonOffline.exe
             installer/Output/SHA256SUMS.txt
 
       - name: Publish GitHub Release
@@ -97,4 +122,5 @@ jobs:
           generate_release_notes: true
           files: |
             installer/Output/Horizon-Offline-Setup-${{ steps.version.outputs.value }}.exe
+            dist/HorizonOffline.exe
             installer/Output/SHA256SUMS.txt
