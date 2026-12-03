@@ -39,7 +39,6 @@ pub const GREEN: Color32 = Color32::from_rgb(74, 222, 128); // #4ADE80
 pub const AMBER: Color32 = Color32::from_rgb(251, 191, 36); // #FBBF24
 pub const RED: Color32 = Color32::from_rgb(248, 113, 113); // #F87171
 
-pub const HORIZON_LOGO_PNG: &[u8] = include_bytes!("../assets/horizon.png");
 pub const APP_ICON_PNG: &[u8] = include_bytes!("../assets/app_icon.png");
 
 pub fn horizon_window_icon() -> Option<egui::IconData> {
@@ -47,10 +46,10 @@ pub fn horizon_window_icon() -> Option<egui::IconData> {
 }
 
 pub fn load_horizon_logo_texture(ctx: &egui::Context) -> Option<TextureHandle> {
-    let icon = eframe::icon_data::from_png_bytes(HORIZON_LOGO_PNG).ok()?;
+    let icon = horizon_window_icon()?;
     let size = [icon.width as usize, icon.height as usize];
     let img = ColorImage::from_rgba_unmultiplied(size, &icon.rgba);
-    Some(ctx.load_texture("horizon_logo", img, TextureOptions::LINEAR))
+    Some(ctx.load_texture("app_logo", img, TextureOptions::LINEAR))
 }
 
 // ── Physics Spring Engine (Apple WWDC 2018 damping + response) ──────────────
@@ -725,7 +724,7 @@ pub fn page_header(
 }
 
 /// Composites a crisp `36×32` front + back Minecraft character sprite (base + outer overlay layers)
-/// from a `64×64` or `64×32` RGBA skin PNG and uploads it with `NEAREST` pixel-art filtering.
+/// from a `64×64`, `64×32`, or HD (`128×128`, etc.) RGBA skin PNG and uploads it with `NEAREST` filtering.
 pub fn build_skin_preview_texture(
     ctx: &egui::Context,
     rgba: &[u8],
@@ -736,14 +735,18 @@ pub fn build_skin_preview_texture(
     let out_w = 36usize;
     let out_h = 32usize;
     let mut canvas = vec![0u8; out_w * out_h * 4];
+    let scale = (src_w / 64).max(1) as usize;
+    let norm_h = src_h / (scale as u32);
 
     let mut blit = |sx: usize, sy: usize, w: usize, h: usize, dx: usize, dy: usize, overlay: bool| {
-        if sy + h > src_h as usize || sx + w > src_w as usize {
+        let sx_px = sx * scale;
+        let sy_px = sy * scale;
+        if sy_px + h * scale > src_h as usize || sx_px + w * scale > src_w as usize {
             return;
         }
         for row in 0..h {
             for col in 0..w {
-                let si = ((sy + row) * src_w as usize + (sx + col)) * 4;
+                let si = ((sy_px + row * scale) * src_w as usize + (sx_px + col * scale)) * 4;
                 let di = ((dy + row) * out_w + (dx + col)) * 4;
                 if si + 3 >= rgba.len() || di + 3 >= canvas.len() {
                     continue;
@@ -785,7 +788,7 @@ pub fn build_skin_preview_texture(
     blit(48 + arm_w, 20, arm_w, 12, bx + 12, 8, false); // Right arm back (viewer right)
     blit(12, 20, 4, 12, bx + 8, 20, false); // Right leg back (viewer right)
 
-    if src_h >= 64 {
+    if norm_h >= 64 {
         // Front left limbs + overlays
         blit(36, 52, arm_w, 12, 12, 8, false);
         blit(20, 52, 4, 12, 8, 20, false);
@@ -1151,10 +1154,6 @@ mod tests {
         assert_eq!(icon.width, 256);
         assert_eq!(icon.height, 256);
         assert_eq!(icon.rgba.len(), 256 * 256 * 4);
-        let logo = eframe::icon_data::from_png_bytes(HORIZON_LOGO_PNG)
-            .expect("assets/horizon.png should decode");
-        assert_eq!(logo.width, 128);
-        assert_eq!(logo.height, 128);
     }
 
     #[test]

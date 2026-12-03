@@ -308,24 +308,97 @@ pub fn default_skins_dir() -> PathBuf {
     app_data_dir().join("skins")
 }
 
-/// Validates a Minecraft skin PNG (`64×64` modern or `64×32` legacy — the exact formats
-/// Horizon's `read_offline_skin` accepts) and returns `(width, height, rgba)`.
+/// Validates a Minecraft skin PNG (`64×64`, `64×32`, or HD `128×128` / `256×256` / `512×512` /
+/// `128×64` multiples of 64) and returns `(width, height, rgba)`.
 pub fn decode_valid_skin_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     let icon = eframe::icon_data::from_png_bytes(bytes)
         .map_err(|e| format!("Not a valid PNG image: {e}"))?;
-    if icon.width != 64 || (icon.height != 64 && icon.height != 32) {
+    let valid_square = matches!(icon.width, 64 | 128 | 256 | 512 | 1024) && icon.height == icon.width;
+    let valid_legacy = matches!(icon.width, 64 | 128 | 256 | 512 | 1024) && icon.height * 2 == icon.width;
+    if !valid_square && !valid_legacy {
         return Err(format!(
-            "Skin PNG must be 64×64 or 64×32 pixels (got {}×{}).",
+            "Skin PNG must be 64×64, 64×32, or HD 128×128 (got {}×{}).",
             icon.width, icon.height
         ));
     }
     Ok((icon.width, icon.height, icon.rgba))
 }
 
+fn downsample_skin_rgba(rgba: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Vec<u8> {
+    let scale_x = (src_w / dst_w).max(1) as usize;
+    let scale_y = (src_h / dst_h).max(1) as usize;
+    let sw = src_w as usize;
+    let mut out = vec![0u8; (dst_w * dst_h * 4) as usize];
+    for dy in 0..dst_h as usize {
+        for dx in 0..dst_w as usize {
+            let mut r_sum = 0u64;
+            let mut g_sum = 0u64;
+            let mut b_sum = 0u64;
+            let mut a_sum = 0u64;
+            let mut count = 0u64;
+            for oy in 0..scale_y {
+                for ox in 0..scale_x {
+                    let sx = dx * scale_x + ox;
+                    let sy = dy * scale_y + oy;
+                    let si = (sy * sw + sx) * 4;
+                    let a = rgba[si + 3] as u64;
+                    r_sum += rgba[si] as u64 * a;
+                    g_sum += rgba[si + 1] as u64 * a;
+                    b_sum += rgba[si + 2] as u64 * a;
+                    a_sum += a;
+                    count += 1;
+                }
+            }
+            let di = (dy * dst_w as usize + dx) * 4;
+            if a_sum > 0 {
+                out[di] = (r_sum / a_sum).min(255) as u8;
+                out[di + 1] = (g_sum / a_sum).min(255) as u8;
+                out[di + 2] = (b_sum / a_sum).min(255) as u8;
+                out[di + 3] = (a_sum / count.max(1)).min(255) as u8;
+            }
+        }
+    }
+    out
+}
+
+fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
+    let mut buf = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut buf, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder
+            .write_header()
+            .map_err(|e| format!("PNG header encode failed: {e}"))?;
+        writer
+            .write_image_data(rgba)
+            .map_err(|e| format!("PNG data encode failed: {e}"))?;
+    }
+    Ok(buf)
+}
+
+#[derive(Clone, Debug)]
+pub struct ImportedSkin {
+    pub path: PathBuf,
+    pub original_size: (u32, u32),
+    pub converted_size: Option<(u32, u32)>,
+}
+
 /// Imports and validates a `.png` skin file into `%APPDATA%\horizon-offline\skins\`.
-pub fn import_skin_png(src: &Path) -> Result<PathBuf, String> {
+/// HD skins (`128×128`, `256×256`, etc.) are automatically converted cleanly to `64×64` (or `64×32`)
+/// because Horizon / Minecraft Java Edition natively loads 64×64 / 64×32 skin textures.
+pub fn import_skin_png(src: &Path) -> Result<ImportedSkin, String> {
     let bytes = fs::read(src).map_err(|e| format!("read {}: {e}", src.display()))?;
-    decode_valid_skin_png(&bytes)?;
+    let (w, h, rgba) = decode_valid_skin_png(&bytes)?;
+    let (out_bytes, converted_size) = if w == 64 && (h == 64 || h == 32) {
+        (bytes, None)
+    } else {
+        let dst_w = 64u32;
+        let dst_h = if h * 2 == w { 32u32 } else { 64u32 };
+        let down = downsample_skin_rgba(&rgba, w, h, dst_w, dst_h);
+        (encode_rgba_png(dst_w, dst_h, &down)?, Some((dst_w, dst_h)))
+    };
+
     let dir = default_skins_dir();
     fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
     let file_name = src
@@ -334,8 +407,75 @@ pub fn import_skin_png(src: &Path) -> Result<PathBuf, String> {
         .filter(|s| s.to_ascii_lowercase().ends_with(".png"))
         .unwrap_or("custom_skin.png");
     let dst = dir.join(file_name);
-    fs::write(&dst, &bytes).map_err(|e| format!("write {}: {e}", dst.display()))?;
-    Ok(dst)
+    fs::write(&dst, &out_bytes).map_err(|e| format!("write {}: {e}", dst.display()))?;
+    Ok(ImportedSkin {
+        path: dst,
+        original_size: (w, h),
+        converted_size,
+    })
+}
+
+/// Scrubs any `http://` / `https://` endpoint URLs or known storage hostnames from log & status
+/// strings so internal CDN/Azure endpoints are never exposed in the Console or UI.
+pub fn redact_endpoints(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        let lower = rest.to_ascii_lowercase();
+        let next_http = lower.find("http://");
+        let next_https = lower.find("https://");
+        let next_url = match (next_http, next_https) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        if let Some(idx) = next_url {
+            out.push_str(&rest[..idx]);
+            let after = &rest[idx..];
+            let end = after
+                .find(|c: char| {
+                    c.is_whitespace() || matches!(c, ')' | ']' | '}' | '"' | '\'' | ',' | ';' | '<' | '>')
+                })
+                .unwrap_or(after.len());
+            let url_tok = &after[..end];
+            let url_lower = url_tok.to_ascii_lowercase();
+            let replacement = if url_lower.contains("blob.core.windows.net")
+                || url_lower.contains("horizon-engine")
+            {
+                "[engine-host]"
+            } else if url_lower.contains("mojang.com") || url_lower.contains("minecraft.net") {
+                "[mojang-cdn]"
+            } else {
+                "[endpoint]"
+            };
+            out.push_str(replacement);
+            rest = &after[end..];
+        } else {
+            out.push_str(rest);
+            break;
+        }
+    }
+
+    // Also scrub bare hostnames if a DNS/TLS error omits the scheme
+    for (needle, repl) in [
+        ("horizonofflinefiles.blob.core.windows.net", "[engine-host]"),
+        ("piston-meta.mojang.com", "[mojang-cdn]"),
+        ("piston-data.mojang.com", "[mojang-cdn]"),
+        ("libraries.minecraft.net", "[mojang-cdn]"),
+        ("resources.download.minecraft.net", "[mojang-cdn]"),
+    ] {
+        if out.to_ascii_lowercase().contains(needle) {
+            let mut scrubbed = String::with_capacity(out.len());
+            let mut rem = out.as_str();
+            while let Some(pos) = rem.to_ascii_lowercase().find(needle) {
+                scrubbed.push_str(&rem[..pos]);
+                scrubbed.push_str(repl);
+                rem = &rem[pos + needle.len()..];
+            }
+            scrubbed.push_str(rem);
+            out = scrubbed;
+        }
+    }
+    out
 }
 
 pub fn scan_saved_skins() -> Vec<SkinEntry> {
@@ -1573,5 +1713,29 @@ mod tests {
     #[test]
     fn skin_png_validator_rejects_bad_bytes() {
         assert!(decode_valid_skin_png(b"not a png").is_err());
+        // Valid 128x128 HD skin encodes, decodes, and downsamples cleanly to 64x64
+        let rgba128 = vec![200u8; 128 * 128 * 4];
+        let png128 = encode_rgba_png(128, 128, &rgba128).unwrap();
+        let (w, h, dec) = decode_valid_skin_png(&png128).unwrap();
+        assert_eq!((w, h), (128, 128));
+        let down = downsample_skin_rgba(&dec, w, h, 64, 64);
+        assert_eq!(down.len(), 64 * 64 * 4);
+        assert_eq!(down[0], 200);
+        assert_eq!(down[3], 200);
+    }
+
+    #[test]
+    fn redact_endpoints_hides_urls_and_hosts() {
+        let azure = "GET https://horizonofflinefiles.blob.core.windows.net/releases/horizon-engine-windows-x64.zip failed";
+        assert_eq!(redact_endpoints(azure), "GET [engine-host] failed");
+
+        let bare = "dns lookup failed for horizonofflinefiles.blob.core.windows.net:443";
+        assert_eq!(redact_endpoints(bare), "dns lookup failed for [engine-host]:443");
+
+        let mojang = "Fetching (https://piston-meta.mojang.com/mc/game/version_manifest_v2.json)";
+        assert_eq!(redact_endpoints(mojang), "Fetching ([mojang-cdn])");
+
+        let normal = "[OK] Minecraft 26.3 verified locally.";
+        assert_eq!(redact_endpoints(normal), normal);
     }
 }

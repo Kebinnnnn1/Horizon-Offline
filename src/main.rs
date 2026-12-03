@@ -20,9 +20,10 @@ use horizon::{
     default_skins_dir, detect_java_home, detect_lan_ipv4, discover_horizon_builds,
     download_horizon_engine, exe_dir, format_size_short, has_prepared_resources,
     import_resource_pack, import_shader_pack, import_skin_png, launch_horizon_client,
-    load_settings, open_folder_in_explorer, read_research_lock_pin, run_horizon_prepare,
-    save_settings, scan_installed_mods, scan_resource_packs, scan_saved_skins, scan_shader_packs,
-    set_mod_enabled, set_picked_shader_pack, set_resource_pack_enabled,
+    load_settings, open_folder_in_explorer, read_research_lock_pin, redact_endpoints,
+    run_horizon_prepare, save_settings, scan_installed_mods, scan_resource_packs,
+    scan_saved_skins, scan_shader_packs, set_mod_enabled, set_picked_shader_pack,
+    set_resource_pack_enabled,
 };
 use mojang::{
     DEFAULT_JAVA_COMPONENT, DownloadOptions, VersionManifest, download_java_runtime,
@@ -193,8 +194,9 @@ impl HorizonOfflineApp {
     }
 
     fn push_log(shared: &Arc<Mutex<SharedWorker>>, line: impl Into<String>) {
+        let clean = redact_endpoints(&line.into());
         if let Ok(mut g) = shared.lock() {
-            g.logs.push(line.into());
+            g.logs.push(clean);
             if g.logs.len() > 600 {
                 let drop_n = g.logs.len() - 600;
                 g.logs.drain(0..drop_n);
@@ -203,8 +205,9 @@ impl HorizonOfflineApp {
     }
 
     fn set_status(shared: &Arc<Mutex<SharedWorker>>, status: impl Into<String>, progress: Option<f32>) {
+        let clean = redact_endpoints(&status.into());
         if let Ok(mut g) = shared.lock() {
-            g.status = status.into();
+            g.status = clean;
             if let Some(p) = progress {
                 g.progress = p.clamp(0.0, 1.0);
             }
@@ -1061,7 +1064,7 @@ impl HorizonOfflineApp {
         page_header(
             ui,
             "Custom skin",
-            "Upload any 64×64 or 64×32 Minecraft skin PNG — applies automatically offline & on LAN.",
+            "Upload any 64×64, 64×32, or 128×128 skin PNG — HD skins auto-convert cleanly for Horizon.",
             CTA_PILL_SIZE.x + 8.0,
             |ui| {
                 if ios_button(ui, &mut self.springs, "skin_upload", "Upload PNG", ButtonTone::PrimaryPill, CTA_PILL_SIZE, true).clicked() {
@@ -1078,19 +1081,25 @@ impl HorizonOfflineApp {
             }
             if let Some(src) = dialog.pick_file() {
                 match import_skin_png(&src) {
-                    Ok(saved) => {
-                        let fname = saved
+                    Ok(imported) => {
+                        let fname = imported
+                            .path
                             .file_name()
                             .unwrap_or_default()
                             .to_string_lossy()
                             .into_owned();
-                        self.settings.skin_path = saved.to_string_lossy().into_owned();
+                        self.settings.skin_path = imported.path.to_string_lossy().into_owned();
                         self.save_current_settings();
                         self.refresh_skins();
                         // Force texture reload even if re-uploading the same filename
                         self.skin_preview_key = (String::new(), false);
                         self.sync_skin_preview(ctx);
-                        let msg = format!("Active skin updated: {fname}");
+                        let msg = if let Some((dw, dh)) = imported.converted_size {
+                            let (ow, oh) = imported.original_size;
+                            format!("Active skin: {fname} (auto-converted {ow}×{oh} → {dw}×{dh})")
+                        } else {
+                            format!("Active skin updated: {fname}")
+                        };
                         self.skin_notice = Some((msg.clone(), false));
                         Self::push_log(&self.shared, format!("[OK] {msg}"));
                         Self::set_status(&self.shared, msg, None);
@@ -1888,7 +1897,10 @@ impl eframe::App for HorizonOfflineApp {
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     if let Some(tex) = &self.logo {
-                        ui.image((tex.id(), Vec2::splat(22.0)));
+                        ui.add(
+                            egui::Image::new((tex.id(), Vec2::splat(22.0)))
+                                .corner_radius(CornerRadius::same(5)),
+                        );
                     }
                     ui.label(RichText::new("Horizon").size(14.0).strong().color(TEXT_PRIMARY));
                     ui.label(
