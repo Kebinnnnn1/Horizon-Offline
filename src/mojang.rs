@@ -676,7 +676,7 @@ pub fn download_minecraft_version(
         let manifest_ref = match manifest {
             Some(m) => m,
             None => {
-                on_log(&format!("Fetching Mojang manifest ({MANIFEST_URL})..."));
+                on_log("Fetching official Minecraft version manifest...");
                 owned_manifest = fetch_manifest()?;
                 &owned_manifest
             }
@@ -880,7 +880,7 @@ pub fn download_java_runtime(
     // If the URL points to a Mojang Java runtimes JSON manifest (`all.json` / `manifest.json`).
     if url.ends_with(".json") {
         let agent = http_agent();
-        on_log(&format!("Fetching official Mojang Java runtime index ({url})..."));
+        on_log("Fetching official Java 25 runtime manifest...");
         on_progress("Fetching Java runtime manifest", 0, 1);
         let all: Value = agent
             .get(url)
@@ -941,7 +941,7 @@ pub fn download_java_runtime(
     // Otherwise treat URL as a direct zip archive (e.g., Eclipse Adoptium Temurin 25 JRE/JDK).
     let agent = http_agent();
     let zip_path = dest_dir.join("java-runtime.zip.tmp");
-    on_log(&format!("Downloading Java archive from {url}..."));
+    on_log("Downloading Java 25 runtime archive...");
     on_progress("Downloading Java archive", 0, 100);
 
     let resp = agent.get(url).call().map_err(|e| format!("GET {url}: {e}"))?;

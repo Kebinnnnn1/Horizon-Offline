@@ -1724,7 +1724,7 @@ impl HorizonOfflineApp {
         page_header(
             ui,
             "Settings",
-            "Configure game directories, Mojang/engine endpoints, and offline launch flags.",
+            "Configure game directories, multiplayer auto-join, and offline launch flags.",
             CTA_PILL_SIZE.x + 8.0,
             |ui| {
                 if ios_button(ui, &mut self.springs, "settings_save", "Save Settings", ButtonTone::PrimaryPill, CTA_PILL_SIZE, true).clicked() {
@@ -1761,18 +1761,10 @@ impl HorizonOfflineApp {
                 });
 
                 ui.add_space(12.0);
-                section_caption(ui, "Endpoints & Multiplayer");
+                section_caption(ui, "Multiplayer & Launch");
                 grouped_card().show(ui, |ui| {
-                    text_setting_row(ui, label_w, "Engine zip URL", &mut self.settings.engine_url, "https://.../horizon-engine-windows-x64.zip", None);
-                    hairline_divider(ui);
-                    text_setting_row(ui, label_w, "Java endpoint", &mut self.settings.java_runtime_url, "Mojang all.json or Adoptium Java 25 zip URL", None);
-                    hairline_divider(ui);
                     text_setting_row(ui, label_w, "Auto-join server", &mut self.settings.server_address, "optional host:port (offline/LAN)", None);
-                });
-
-                ui.add_space(12.0);
-                section_caption(ui, "Launch & Downloads");
-                grouped_card().show(ui, |ui| {
+                    hairline_divider(ui);
                     text_setting_row(ui, label_w, "MC version", &mut self.settings.mc_version, PINNED_MC_VERSION, Some(130.0));
                     hairline_divider(ui);
                     text_setting_row(ui, label_w, "Extra args", &mut self.settings.extra_args, "e.g. --render-distance 16", None);
@@ -2040,13 +2032,13 @@ impl eframe::App for HorizonOfflineApp {
                 );
             });
 
-        // ── 3. Collapsible Spring Log & Progress Sheet (clamped for small windows) ──
+        // ── 3. Compact Collapsible Spring Console Drawer (zero clipping at any height) ──
         let win_h = ctx.screen_rect().height();
-        let max_drawer = (win_h * 0.30).clamp(110.0, 160.0);
+        let max_drawer = (win_h * 0.24).clamp(96.0, 128.0);
         let drawer_target = if self.show_logs {
             max_drawer
         } else if busy {
-            34.0
+            30.0
         } else {
             0.0
         };
@@ -2059,62 +2051,92 @@ impl eframe::App for HorizonOfflineApp {
                     egui::Frame::new()
                         .fill(CHROME)
                         .stroke(Stroke::NONE)
-                        .inner_margin(Margin::symmetric(16, 7)),
+                        .inner_margin(Margin::symmetric(14, 5)),
                 )
                 .show(ctx, |ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
                     let top_r = ui.max_rect();
                     ui.painter().line_segment(
-                        [Pos2::new(top_r.left() - 16.0, top_r.top() - 7.0), Pos2::new(top_r.right() + 16.0, top_r.top() - 7.0)],
+                        [Pos2::new(top_r.left() - 14.0, top_r.top() - 5.0), Pos2::new(top_r.right() + 14.0, top_r.top() - 5.0)],
                         Stroke::new(1.0_f32, HAIRLINE),
                     );
 
-                    let right_w = if busy { 142.0 } else { 68.0 };
-                    let row = SplitRow::new(ui, 22.0, right_w);
+                    let show_clear = self.show_logs && !logs_snapshot.is_empty();
+                    let mut right_w = 58.0;
+                    if show_clear {
+                        right_w += 60.0;
+                    }
+                    if busy {
+                        right_w += 66.0;
+                    }
+                    let row = SplitRow::new(ui, 20.0, right_w);
                     row.left(ui, |ui, left_w| {
                         ios_progress_bar(ui, &mut self.springs, progress, busy, left_w);
                     });
                     row.right(ui, |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
                         let lbl = if self.show_logs { "Hide" } else { "Logs" };
-                        if ios_button(ui, &mut self.springs, "drawer_toggle", lbl, ButtonTone::ChipSoft, Vec2::new(62.0, 22.0), true).clicked() {
+                        if ios_button(ui, &mut self.springs, "drawer_toggle", lbl, ButtonTone::ChipSoft, Vec2::new(54.0, 20.0), true).clicked() {
                             self.show_logs = !self.show_logs;
                         }
+                        if show_clear
+                            && ios_button(ui, &mut self.springs, "drawer_clear", "Clear", ButtonTone::ChipSoft, Vec2::new(54.0, 20.0), true).clicked()
+                            && let Ok(mut g) = self.shared.lock()
+                        {
+                            g.logs.clear();
+                        }
                         if busy
-                            && ios_button(ui, &mut self.springs, "drawer_cancel", "Cancel", ButtonTone::Danger, Vec2::new(68.0, 22.0), true).clicked()
+                            && ios_button(ui, &mut self.springs, "drawer_cancel", "Cancel", ButtonTone::Danger, Vec2::new(60.0, 20.0), true).clicked()
                         {
                             self.cancel.store(true, Ordering::Relaxed);
                             Self::set_status(&self.shared, "Cancelling...", None);
                         }
                     });
 
-                    if drawer_h > 50.0 {
-                        ui.add_space(6.0);
-                        let log_h = (drawer_h - 46.0).max(20.0);
+                    let remaining = ui.available_height();
+                    if drawer_h > 44.0 && remaining > 18.0 {
+                        let inner_h = (remaining - 8.0).max(12.0);
                         egui::Frame::new()
                             .fill(Color32::from_rgb(9, 13, 24))
-                            .stroke(Stroke::NONE)
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(Margin::symmetric(10, 6))
+                            .stroke(Stroke::new(1.0_f32, HAIRLINE))
+                            .corner_radius(CornerRadius::same(7))
+                            .inner_margin(Margin::symmetric(8, 4))
                             .show(ui, |ui| {
                                 egui::ScrollArea::vertical()
-                                    .min_scrolled_height(log_h)
-                                    .max_height(log_h)
+                                    .min_scrolled_height(inner_h)
+                                    .max_height(inner_h)
                                     .stick_to_bottom(true)
                                     .auto_shrink([false, false])
                                     .show(ui, |ui| {
-                                        for line in &logs_snapshot {
-                                            let col = if line.starts_with("[ERROR]") || line.contains("error:") {
-                                                RED
-                                            } else if line.starts_with("[OK]")
-                                                || line.starts_with("[DONE]")
-                                                || line.starts_with("[LAUNCH]")
-                                            {
-                                                GREEN
-                                            } else if line.starts_with("[WARN]") {
-                                                AMBER
-                                            } else {
-                                                Color32::from_rgb(186, 198, 220)
-                                            };
-                                            ui.label(RichText::new(line).monospace().size(10.8).color(col));
+                                        ui.spacing_mut().item_spacing.y = 1.5;
+                                        if logs_snapshot.is_empty() {
+                                            ui.label(
+                                                RichText::new("No console activity yet.")
+                                                    .monospace()
+                                                    .size(10.5)
+                                                    .color(TEXT_TERTIARY),
+                                            );
+                                        } else {
+                                            for line in &logs_snapshot {
+                                                let col = if line.starts_with("[ERROR]") || line.contains("error:") {
+                                                    RED
+                                                } else if line.starts_with("[OK]")
+                                                    || line.starts_with("[DONE]")
+                                                    || line.starts_with("[LAUNCH]")
+                                                {
+                                                    GREEN
+                                                } else if line.starts_with("[WARN]") {
+                                                    AMBER
+                                                } else {
+                                                    Color32::from_rgb(186, 198, 220)
+                                                };
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(line).monospace().size(10.5).color(col),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                            }
                                         }
                                     });
                             });

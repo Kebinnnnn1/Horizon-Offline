@@ -209,6 +209,14 @@ pub struct ResourcePackInfo {
     pub enabled: bool,
 }
 
+fn is_default_engine_url(v: &str) -> bool {
+    v.trim().is_empty() || v == DEFAULT_ENGINE_URL
+}
+
+fn is_default_java_url(v: &str) -> bool {
+    v.trim().is_empty() || v == DEFAULT_JAVA_RUNTIME_URL
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LauncherSettings {
@@ -219,7 +227,9 @@ pub struct LauncherSettings {
     pub horizon_dir: String,
     pub resources_dir: String,
     pub java_home: String,
+    #[serde(skip_serializing_if = "is_default_engine_url")]
     pub engine_url: String,
+    #[serde(skip_serializing_if = "is_default_java_url")]
     pub java_runtime_url: String,
     pub server_address: String,
     pub fullscreen: bool,
@@ -702,7 +712,7 @@ pub fn download_horizon_engine(
     fs::create_dir_all(dest_dir).map_err(|e| format!("mkdir {}: {e}", dest_dir.display()))?;
     let zip_path = dest_dir.join("horizon-engine.zip.tmp");
 
-    on_log(&format!("Downloading Horizon Rust engine from {url} ..."));
+    on_log("Downloading Horizon Rust engine...");
     on_progress("Connecting to engine host...", 0.02);
 
     let agent = ureq::AgentBuilder::new()
