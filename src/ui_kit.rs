@@ -352,6 +352,8 @@ pub fn window_ctrl_btn(
 pub enum RailIcon {
     Play,
     Versions,
+    Skins,
+    Packs,
     Mods,
     Logs,
     Settings,
@@ -385,6 +387,41 @@ pub fn paint_rail_icon(painter: &egui::Painter, center: Pos2, icon: RailIcon, co
                 [Pos2::new(center.x - 5.8, center.y + 5.8), Pos2::new(center.x + 5.8, center.y + 5.8)],
                 stroke,
             );
+        }
+        RailIcon::Skins => {
+            // Crisp avatar head + shoulders arc
+            painter.circle_stroke(Pos2::new(center.x, center.y - 3.2), 3.2, stroke);
+            let pts = vec![
+                Pos2::new(center.x - 5.8, center.y + 6.2),
+                Pos2::new(center.x - 4.4, center.y + 2.6),
+                Pos2::new(center.x, center.y + 1.6),
+                Pos2::new(center.x + 4.4, center.y + 2.6),
+                Pos2::new(center.x + 5.8, center.y + 6.2),
+            ];
+            painter.add(egui::Shape::line(pts, stroke));
+        }
+        RailIcon::Packs => {
+            // Stacked layers icon (Shaders & Resource Packs)
+            let top = vec![
+                Pos2::new(center.x, center.y - 6.2),
+                Pos2::new(center.x + 6.5, center.y - 2.6),
+                Pos2::new(center.x, center.y + 1.0),
+                Pos2::new(center.x - 6.5, center.y - 2.6),
+                Pos2::new(center.x, center.y - 6.2),
+            ];
+            painter.add(egui::Shape::line(top, stroke));
+            let mid = vec![
+                Pos2::new(center.x - 6.2, center.y + 1.4),
+                Pos2::new(center.x, center.y + 4.8),
+                Pos2::new(center.x + 6.2, center.y + 1.4),
+            ];
+            painter.add(egui::Shape::line(mid, stroke));
+            let bot = vec![
+                Pos2::new(center.x - 6.2, center.y + 4.6),
+                Pos2::new(center.x, center.y + 7.8),
+                Pos2::new(center.x + 6.2, center.y + 4.6),
+            ];
+            painter.add(egui::Shape::line(bot, Stroke::new(1.4_f32, with_alpha(color, 180))));
         }
         RailIcon::Mods => {
             let s = 4.6_f32;
@@ -579,8 +616,190 @@ pub fn pill_badge(ui: &mut Ui, text: &str, color: Color32) {
 
 // ── Tactile Spring-Animated Controls (Uniform Chip Sizes & Asymmetric Press) ─
 
+/// Allocated two-zone row whose left and right panels can be rendered sequentially
+/// (avoiding Rust double-mutable-borrow conflicts when both sides use `&mut self` or `&mut springs`).
+pub struct SplitRow {
+    left_rect: Rect,
+    right_rect: Option<Rect>,
+}
+
+impl SplitRow {
+    pub fn new(ui: &mut Ui, height: f32, right_w: f32) -> Self {
+        let total_w = ui.available_width().max(120.0);
+        let gap = if right_w > 0.0 { 10.0 } else { 0.0 };
+        let left_w = (total_w - right_w - gap).max(40.0);
+        let (row_rect, _) = ui.allocate_exact_size(Vec2::new(total_w, height), Sense::hover());
+
+        let left_rect = Rect::from_min_size(row_rect.min, Vec2::new(left_w, height));
+        let right_rect = (right_w > 0.0).then(|| {
+            Rect::from_min_size(
+                Pos2::new(row_rect.right() - right_w, row_rect.top()),
+                Vec2::new(right_w, height),
+            )
+        });
+        Self { left_rect, right_rect }
+    }
+
+    pub fn left(&self, ui: &mut Ui, f: impl FnOnce(&mut Ui, f32)) {
+        let mut left_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(self.left_rect)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        left_ui.set_clip_rect(self.left_rect.intersect(ui.clip_rect()));
+        f(&mut left_ui, self.left_rect.width());
+    }
+
+    pub fn right(&self, ui: &mut Ui, f: impl FnOnce(&mut Ui)) {
+        if let Some(right_rect) = self.right_rect {
+            let mut right_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(right_rect)
+                    .layout(Layout::right_to_left(Align::Center)),
+            );
+            f(&mut right_ui);
+        }
+    }
+}
+
+/// Strictly non-overlapping 2-zone row: allocates full width, reserves exact `right_w` on the
+/// right, and clips the left region strictly to `total_w - right_w - gap` so inputs/paths NEVER
+/// collide with right-aligned buttons at ANY window size.
+pub fn split_row(
+    ui: &mut Ui,
+    height: f32,
+    right_w: f32,
+    left_fn: impl FnOnce(&mut Ui, f32),
+    right_fn: impl FnOnce(&mut Ui),
+) {
+    let row = SplitRow::new(ui, height, right_w);
+    row.left(ui, left_fn);
+    row.right(ui, right_fn);
+}
+
+/// Responsive page header: Title + subtitle cleanly clipped on the left, CTA pill on the right
+/// on normal viewports, stacking cleanly below on narrow viewports (`< 520px`) with zero overlap.
+pub fn page_header(
+    ui: &mut Ui,
+    title: &str,
+    subtitle: &str,
+    right_w: f32,
+    cta_fn: impl FnOnce(&mut Ui),
+) {
+    let avail = ui.available_width();
+    if avail < 520.0 {
+        ui.label(RichText::new(title).size(24.0).strong().color(TEXT_PRIMARY));
+        ui.add_space(2.0);
+        ui.label(RichText::new(subtitle).size(12.0).color(TEXT_SECONDARY));
+        ui.add_space(8.0);
+        ui.horizontal(cta_fn);
+    } else {
+        let total_w = avail;
+        let left_w = (total_w - right_w - 14.0).max(160.0);
+        let height = 52.0_f32;
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(total_w, height), Sense::hover());
+
+        let left_rect = Rect::from_min_size(rect.min, Vec2::new(left_w, height));
+        let mut left_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(left_rect)
+                .layout(Layout::top_down(Align::LEFT)),
+        );
+        left_ui.set_clip_rect(left_rect.intersect(ui.clip_rect()));
+        left_ui.add(egui::Label::new(RichText::new(title).size(25.0).strong().color(TEXT_PRIMARY)).truncate());
+        left_ui.add_space(2.0);
+        left_ui.add(egui::Label::new(RichText::new(subtitle).size(12.0).color(TEXT_SECONDARY)).truncate());
+
+        let right_rect = Rect::from_min_size(
+            Pos2::new(rect.right() - right_w, rect.top()),
+            Vec2::new(right_w, height),
+        );
+        let mut right_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(right_rect)
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        cta_fn(&mut right_ui);
+    }
+}
+
+/// Composites a crisp `16×32` front-view Minecraft character sprite (base + outer overlay layers)
+/// from a `64×64` or `64×32` RGBA skin PNG and uploads it with `NEAREST` pixel-art filtering.
+pub fn build_skin_preview_texture(
+    ctx: &egui::Context,
+    rgba: &[u8],
+    src_w: u32,
+    src_h: u32,
+    slim: bool,
+) -> TextureHandle {
+    let out_w = 16usize;
+    let out_h = 32usize;
+    let mut canvas = vec![0u8; out_w * out_h * 4];
+
+    let mut blit = |sx: usize, sy: usize, w: usize, h: usize, dx: usize, dy: usize, overlay: bool| {
+        if sy + h > src_h as usize || sx + w > src_w as usize {
+            return;
+        }
+        for row in 0..h {
+            for col in 0..w {
+                let si = ((sy + row) * src_w as usize + (sx + col)) * 4;
+                let di = ((dy + row) * out_w + (dx + col)) * 4;
+                if si + 3 >= rgba.len() || di + 3 >= canvas.len() {
+                    continue;
+                }
+                let sa = rgba[si + 3];
+                if overlay && sa == 0 {
+                    continue;
+                }
+                if !overlay || sa == 255 {
+                    canvas[di..di + 4].copy_from_slice(&rgba[si..si + 4]);
+                    if !overlay {
+                        canvas[di + 3] = 255;
+                    }
+                } else {
+                    let a = sa as f32 / 255.0;
+                    for c in 0..3 {
+                        let blended = rgba[si + c] as f32 * a + canvas[di + c] as f32 * (1.0 - a);
+                        canvas[di + c] = blended.round().clamp(0.0, 255.0) as u8;
+                    }
+                    canvas[di + 3] = 255;
+                }
+            }
+        }
+    };
+
+    let arm_w = if slim { 3 } else { 4 };
+    let left_arm_x = 4 - arm_w;
+
+    // Base layers (Head, Torso, Right Arm, Left Arm, Right Leg, Left Leg)
+    blit(8, 8, 8, 8, 4, 0, false); // Head
+    blit(20, 20, 8, 12, 4, 8, false); // Torso
+    blit(44, 20, arm_w, 12, left_arm_x, 8, false); // Right arm (viewer left)
+    blit(4, 20, 4, 12, 4, 20, false); // Right leg (viewer left)
+
+    if src_h >= 64 {
+        blit(36, 52, arm_w, 12, 12, 8, false); // Left arm (viewer right)
+        blit(20, 52, 4, 12, 8, 20, false); // Left leg (viewer right)
+        // Outer layers (Hat, Jacket, Sleeves, Pants)
+        blit(40, 8, 8, 8, 4, 0, true); // Hat
+        blit(20, 36, 8, 12, 4, 8, true); // Jacket
+        blit(44, 36, arm_w, 12, left_arm_x, 8, true); // Right sleeve
+        blit(52, 52, arm_w, 12, 12, 8, true); // Left sleeve
+        blit(4, 36, 4, 12, 4, 20, true); // Right pants
+        blit(4, 52, 4, 12, 8, 20, true); // Left pants
+    } else {
+        // Legacy 64x32 skin mirrors right limbs onto left
+        blit(44, 20, arm_w, 12, 12, 8, false);
+        blit(4, 20, 4, 12, 8, 20, false);
+        blit(40, 8, 8, 8, 4, 0, true);
+    }
+
+    let img = ColorImage::from_rgba_unmultiplied([out_w, out_h], &canvas);
+    ctx.load_texture("skin_preview", img, TextureOptions::NEAREST)
+}
+
 /// Standard matched control sizes so buttons across every tab align cleanly.
-pub const CTA_PILL_SIZE: Vec2 = Vec2::new(136.0, 36.0);
+pub const CTA_PILL_SIZE: Vec2 = Vec2::new(132.0, 34.0);
 pub const ROW_CHIP_SIZE: Vec2 = Vec2::new(78.0, 26.0);
 
 #[derive(Clone, Copy)]
@@ -619,8 +838,9 @@ pub fn ios_button(
             .size()
             .x
     });
-    let pad = if matches!(tone, ButtonTone::PrimaryPill) { 28.0 } else { 18.0 };
-    let desired = Vec2::new((text_width + pad).max(size.x), size.y);
+    let pad = if matches!(tone, ButtonTone::PrimaryPill) { 24.0 } else { 14.0 };
+    // Respect exact `size.x` so sibling buttons stay uniform; only grow minimally if text is longer.
+    let desired = Vec2::new(size.x.max(text_width + pad), size.y);
     let (rect, response) = ui.allocate_exact_size(
         desired,
         if enabled { Sense::click() } else { Sense::hover() },
@@ -759,20 +979,20 @@ pub fn ios_toggle(ui: &mut Ui, springs: &mut SpringBank, id_salt: impl std::hash
     changed
 }
 
-/// Critically-damped iOS Segmented Control (`damping 1.0, response 0.20` — crisp, zero wobble).
+/// Critically-damped iOS Segmented Control (`damping 1.0, response 0.18` — crisp, zero wobble).
 pub fn ios_segmented<T: Copy + PartialEq>(
     ui: &mut Ui,
     springs: &mut SpringBank,
     id_salt: impl std::hash::Hash,
     selected: &mut T,
     options: &[(T, &str)],
+    seg_w: f32,
 ) -> bool {
     if options.is_empty() {
         return false;
     }
     let id = ui.make_persistent_id(id_salt);
     let active_idx = options.iter().position(|(v, _)| v == selected).unwrap_or(0);
-    let seg_w = 80.0_f32;
     let h = 28.0_f32;
     let total_w = seg_w * options.len() as f32 + 4.0;
 

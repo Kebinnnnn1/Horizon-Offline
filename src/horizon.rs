@@ -185,6 +185,30 @@ pub struct ModInfo {
     pub enabled: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SkinEntry {
+    pub name: String,
+    pub path: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShaderPackInfo {
+    pub file: String,
+    pub kind: String,
+    pub size_bytes: u64,
+    pub path: PathBuf,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResourcePackInfo {
+    pub file: String,
+    pub kind: String,
+    pub size_bytes: u64,
+    pub path: PathBuf,
+    pub enabled: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LauncherSettings {
@@ -203,6 +227,8 @@ pub struct LauncherSettings {
     pub include_server: bool,
     pub include_assets: bool,
     pub download_jobs: usize,
+    pub skin_path: String,
+    pub skin_slim: bool,
 }
 
 impl Default for LauncherSettings {
@@ -223,6 +249,8 @@ impl Default for LauncherSettings {
             include_server: true,
             include_assets: true,
             download_jobs: 12,
+            skin_path: String::new(),
+            skin_slim: false,
         }
     }
 }
@@ -264,6 +292,294 @@ pub fn default_engine_dir() -> PathBuf {
 
 pub fn default_java_runtime_dir() -> PathBuf {
     app_data_dir().join("runtime").join("java-runtime-epsilon")
+}
+
+pub fn default_skins_dir() -> PathBuf {
+    app_data_dir().join("skins")
+}
+
+/// Validates a Minecraft skin PNG (`64×64` modern or `64×32` legacy — the exact formats
+/// Horizon's `read_offline_skin` accepts) and returns `(width, height, rgba)`.
+pub fn decode_valid_skin_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    let icon = eframe::icon_data::from_png_bytes(bytes)
+        .map_err(|e| format!("Not a valid PNG image: {e}"))?;
+    if icon.width != 64 || (icon.height != 64 && icon.height != 32) {
+        return Err(format!(
+            "Skin PNG must be 64×64 or 64×32 pixels (got {}×{}).",
+            icon.width, icon.height
+        ));
+    }
+    Ok((icon.width, icon.height, icon.rgba))
+}
+
+/// Imports and validates a `.png` skin file into `%APPDATA%\horizon-offline\skins\`.
+pub fn import_skin_png(src: &Path) -> Result<PathBuf, String> {
+    let bytes = fs::read(src).map_err(|e| format!("read {}: {e}", src.display()))?;
+    decode_valid_skin_png(&bytes)?;
+    let dir = default_skins_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+    let file_name = src
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| s.to_ascii_lowercase().ends_with(".png"))
+        .unwrap_or("custom_skin.png");
+    let dst = dir.join(file_name);
+    fs::write(&dst, &bytes).map_err(|e| format!("write {}: {e}", dst.display()))?;
+    Ok(dst)
+}
+
+pub fn scan_saved_skins() -> Vec<SkinEntry> {
+    let dir = default_skins_dir();
+    let Ok(rd) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("png"))
+        })
+        .collect();
+    entries.sort();
+    entries
+        .into_iter()
+        .map(|path| {
+            let name = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("skin")
+                .to_owned();
+            SkinEntry { name, path }
+        })
+        .collect()
+}
+
+// ── Shader Packs (`shaderpacks/` + `horizon-graphics.txt`) ──────────────────
+
+pub fn read_picked_shader_pack(game_dir: &Path) -> Option<String> {
+    let raw = fs::read_to_string(game_dir.join("horizon-graphics.txt")).ok()?;
+    for line in raw.lines() {
+        if let Some(val) = line.trim().strip_prefix("pickedShaderPack:") {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// Updates `pickedShaderPack:<file>` in `<game_dir>/horizon-graphics.txt` (passing `None` disables
+/// shaders) while preserving every other graphics setting untouched.
+pub fn set_picked_shader_pack(game_dir: &Path, pack_file: Option<&str>) -> Result<(), String> {
+    fs::create_dir_all(game_dir).map_err(|e| format!("mkdir {}: {e}", game_dir.display()))?;
+    let path = game_dir.join("horizon-graphics.txt");
+    let existing = fs::read_to_string(&path).unwrap_or_default();
+    let new_line = format!("pickedShaderPack:{}", pack_file.unwrap_or(""));
+    let mut found = false;
+    let mut out: Vec<String> = existing
+        .lines()
+        .map(|line| {
+            if line.trim_start().starts_with("pickedShaderPack:") {
+                found = true;
+                new_line.clone()
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect();
+    if !found {
+        out.push(new_line);
+    }
+    fs::write(&path, format!("{}\n", out.join("\n")))
+        .map_err(|e| format!("write {}: {e}", path.display()))
+}
+
+pub fn scan_shader_packs(game_dir: &Path) -> Vec<ShaderPackInfo> {
+    let dir = game_dir.join("shaderpacks");
+    let Ok(rd) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let picked = read_picked_shader_pack(game_dir);
+    let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+    entries.sort();
+
+    let mut out = Vec::new();
+    for path in entries {
+        let Some(file) = path.file_name().and_then(|s| s.to_str()).map(str::to_owned) else {
+            continue;
+        };
+        if file.starts_with('.') {
+            continue;
+        }
+        let kind = if path.is_file() {
+            match path.extension().and_then(|s| s.to_str()).map(|s| s.to_ascii_lowercase()).as_deref() {
+                Some("hshader") => "horizon",
+                Some("zip") => "classic",
+                _ => continue,
+            }
+        } else if path.is_dir() {
+            if path.join("horizon-shaders.toml").is_file() {
+                "horizon"
+            } else if path.join("shaders").is_dir() {
+                "classic"
+            } else {
+                continue;
+            }
+        } else {
+            continue;
+        };
+        let size_bytes = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let enabled = picked.as_deref() == Some(file.as_str());
+        out.push(ShaderPackInfo {
+            file,
+            kind: kind.to_owned(),
+            size_bytes,
+            path,
+            enabled,
+        });
+    }
+    out
+}
+
+pub fn import_shader_pack(game_dir: &Path, src: &Path) -> Result<PathBuf, String> {
+    let dir = game_dir.join("shaderpacks");
+    fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+    let name = src
+        .file_name()
+        .ok_or_else(|| "Selected shader file has no name.".to_owned())?;
+    let dst = dir.join(name);
+    fs::copy(src, &dst).map_err(|e| format!("copy shader: {e}"))?;
+    Ok(dst)
+}
+
+// ── Resource Packs (`resourcepacks/` + `options.txt`) ───────────────────────
+
+pub fn read_enabled_resource_packs(game_dir: &Path) -> Vec<String> {
+    let Ok(raw) = fs::read_to_string(game_dir.join("options.txt")) else {
+        return Vec::new();
+    };
+    for line in raw.lines() {
+        if let Some(val) = line.trim().strip_prefix("resourcePacks:")
+            && let Ok(list) = serde_json::from_str::<Vec<String>>(val.trim())
+        {
+            return list;
+        }
+    }
+    Vec::new()
+}
+
+/// Toggles `"file/<pack_file>"` in `<game_dir>/options.txt`'s `resourcePacks:[...]` JSON array
+/// (keeping `"vanilla"` and preserving every other option line untouched).
+pub fn set_resource_pack_enabled(
+    game_dir: &Path,
+    pack_file: &str,
+    enabled: bool,
+) -> Result<(), String> {
+    fs::create_dir_all(game_dir).map_err(|e| format!("mkdir {}: {e}", game_dir.display()))?;
+    let path = game_dir.join("options.txt");
+    let existing = fs::read_to_string(&path).unwrap_or_default();
+    let mut packs = read_enabled_resource_packs(game_dir);
+    let token = format!("file/{pack_file}");
+    if enabled {
+        if packs.is_empty() {
+            packs.push("vanilla".to_owned());
+        }
+        if !packs.iter().any(|p| p == &token) {
+            packs.push(token);
+        }
+    } else {
+        packs.retain(|p| p != &token);
+    }
+    let encoded = serde_json::to_string(&packs).map_err(|e| e.to_string())?;
+    let new_line = format!("resourcePacks:{encoded}");
+
+    let mut found = false;
+    let mut out: Vec<String> = existing
+        .lines()
+        .map(|line| {
+            if line.trim_start().starts_with("resourcePacks:") {
+                found = true;
+                new_line.clone()
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect();
+    if !found {
+        out.push(new_line);
+    }
+    fs::write(&path, format!("{}\n", out.join("\n")))
+        .map_err(|e| format!("write {}: {e}", path.display()))
+}
+
+pub fn scan_resource_packs(game_dir: &Path) -> Vec<ResourcePackInfo> {
+    let dir = game_dir.join("resourcepacks");
+    let Ok(rd) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let enabled_list = read_enabled_resource_packs(game_dir);
+    let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+    entries.sort();
+
+    let mut out = Vec::new();
+    for path in entries {
+        let Some(file) = path.file_name().and_then(|s| s.to_str()).map(str::to_owned) else {
+            continue;
+        };
+        if file.starts_with('.') {
+            continue;
+        }
+        let kind = if path.is_file()
+            && path
+                .extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+        {
+            "zip"
+        } else if path.is_dir() && path.join("pack.mcmeta").is_file() {
+            "folder"
+        } else {
+            continue;
+        };
+        let size_bytes = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let token = format!("file/{file}");
+        let enabled = enabled_list.iter().any(|p| p == &token);
+        out.push(ResourcePackInfo {
+            file,
+            kind: kind.to_owned(),
+            size_bytes,
+            path,
+            enabled,
+        });
+    }
+    out
+}
+
+pub fn import_resource_pack(game_dir: &Path, src: &Path) -> Result<PathBuf, String> {
+    let dir = game_dir.join("resourcepacks");
+    fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+    let name = src
+        .file_name()
+        .ok_or_else(|| "Selected resource pack has no name.".to_owned())?;
+    let dst = dir.join(name);
+    fs::copy(src, &dst).map_err(|e| format!("copy resource pack: {e}"))?;
+    Ok(dst)
+}
+
+pub fn format_size_short(bytes: u64) -> String {
+    if bytes >= 1_048_576 {
+        format!("{:.1} MB", bytes as f64 / 1_048_576.0)
+    } else if bytes >= 1024 {
+        format!("{} KB", bytes / 1024)
+    } else if bytes > 0 {
+        format!("{bytes} B")
+    } else {
+        "Folder".to_owned()
+    }
 }
 
 fn has_java_exe(dir: &Path) -> bool {
@@ -899,6 +1215,7 @@ pub fn build_launch_args(
     args
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn launch_horizon_client(
     build: &HorizonBuild,
     game_dir: &Path,
@@ -907,6 +1224,8 @@ pub fn launch_horizon_client(
     fullscreen: bool,
     server_address: &str,
     extra_args: &str,
+    skin_path: Option<&Path>,
+    skin_slim: bool,
 ) -> Result<(), String> {
     let clean = ensure_offline_player_name(game_dir, username)?;
     let args = build_launch_args(
@@ -920,6 +1239,12 @@ pub fn launch_horizon_client(
     );
     let mut cmd = Command::new(&build.client_exe);
     cmd.args(&args);
+    if let Some(skin) = skin_path
+        && skin.is_file()
+    {
+        cmd.env("HORIZON_OFFLINE_SKIN", skin);
+        cmd.env("HORIZON_OFFLINE_SKIN_MODEL", if skin_slim { "slim" } else { "classic" });
+    }
     if let Some(parent) = build.client_exe.parent() {
         cmd.current_dir(parent);
     }
@@ -1200,5 +1525,43 @@ mod tests {
             assert!(!ip.starts_with("127."));
             assert_ne!(ip, "0.0.0.0");
         }
+    }
+
+    #[test]
+    fn shader_pack_and_resource_pack_config_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("horizon_offline_packs_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("shaderpacks")).unwrap();
+        fs::create_dir_all(dir.join("resourcepacks")).unwrap();
+        fs::write(dir.join("shaderpacks").join("photon.zip"), b"zip").unwrap();
+        fs::write(dir.join("resourcepacks").join("faithful.zip"), b"zip").unwrap();
+        fs::write(dir.join("horizon-graphics.txt"), "fxaa:true\npickedShaderPack:\n").unwrap();
+        fs::write(dir.join("options.txt"), "fov:0.0\nresourcePacks:[]\n").unwrap();
+
+        set_picked_shader_pack(&dir, Some("photon.zip")).unwrap();
+        assert_eq!(read_picked_shader_pack(&dir).as_deref(), Some("photon.zip"));
+        let shaders = scan_shader_packs(&dir);
+        assert_eq!(shaders.len(), 1);
+        assert!(shaders[0].enabled);
+
+        set_picked_shader_pack(&dir, None).unwrap();
+        assert_eq!(read_picked_shader_pack(&dir), None);
+        assert!(fs::read_to_string(dir.join("horizon-graphics.txt")).unwrap().contains("fxaa:true"));
+
+        set_resource_pack_enabled(&dir, "faithful.zip", true).unwrap();
+        let rpacks = scan_resource_packs(&dir);
+        assert_eq!(rpacks.len(), 1);
+        assert!(rpacks[0].enabled);
+        assert!(fs::read_to_string(dir.join("options.txt")).unwrap().contains("fov:0.0"));
+
+        set_resource_pack_enabled(&dir, "faithful.zip", false).unwrap();
+        assert!(!scan_resource_packs(&dir)[0].enabled);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn skin_png_validator_rejects_bad_bytes() {
+        assert!(decode_valid_skin_png(b"not a png").is_err());
     }
 }
