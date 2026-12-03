@@ -1205,7 +1205,7 @@ pub fn read_mods_txt(game_dir: &Path) -> (BTreeMap<String, bool>, Vec<String>) {
     let Ok(raw) = fs::read_to_string(game_dir.join("horizon-mods.txt")) else {
         return (states, others);
     };
-    for line in raw.lines() {
+    for line in raw.trim_start_matches('\u{feff}').lines() {
         let trimmed = line.trim();
         if let Some(rest) = trimmed.strip_prefix("mod.")
             && let Some((id, val)) = rest.split_once(':')
