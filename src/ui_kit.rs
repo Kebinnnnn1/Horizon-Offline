@@ -449,7 +449,14 @@ pub fn icon_refresh_button(
 
     let draw = Rect::from_center_size(rect.center(), rect.size() * (1.0 - 0.04 * press));
     let bg = lerp_color(CONTROL_BG, CONTROL_HOVER, hover);
-    ui.painter().rect_filled(draw, CornerRadius::same(7), bg);
+    let border = lerp_color(Color32::from_rgb(42, 58, 92), Color32::from_rgb(70, 94, 142), hover);
+    ui.painter().rect(
+        draw,
+        CornerRadius::same(14),
+        bg,
+        Stroke::new(1.0_f32, border),
+        StrokeKind::Inside,
+    );
 
     let fg = if !enabled {
         TEXT_TERTIARY
@@ -499,15 +506,27 @@ pub fn status_dot(ui: &mut Ui, color: Color32) {
     ui.painter().circle_filled(rect.center(), 3.5, color);
 }
 
-/// Strictly LEFT-ALIGNED fixed-width label (fixes `egui::Ui::add_sized` centering bug!).
+/// Strictly LEFT-ALIGNED fixed-width column cell (exact `width`, never expands or centers).
 pub fn left_label(ui: &mut Ui, width: f32, text: RichText) {
-    ui.allocate_ui_with_layout(
-        Vec2::new(width, 22.0),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            ui.label(text);
-        },
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::hover());
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::left_to_right(Align::Center)),
     );
+    child.add(egui::Label::new(text).truncate());
+}
+
+/// Fixed-width left-aligned slot for arbitrary inline widgets (badges, tags, etc.) so columns
+/// stay dead-straight across every row.
+pub fn left_slot(ui: &mut Ui, width: f32, height: f32, add_contents: impl FnOnce(&mut Ui)) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    add_contents(&mut child);
 }
 
 pub fn section_caption(ui: &mut Ui, title: &str) {
@@ -546,26 +565,34 @@ pub fn hairline_divider(ui: &mut Ui) {
 pub fn pill_chip(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
     egui::Frame::new()
         .fill(bg)
-        .stroke(Stroke::NONE)
+        .stroke(Stroke::new(1.0_f32, blend_over(bg, fg, 0.22)))
         .corner_radius(CornerRadius::same(99))
-        .inner_margin(Margin::symmetric(10, 3))
+        .inner_margin(Margin::symmetric(9, 2))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).size(11.0).strong().color(fg));
+            ui.label(RichText::new(text).size(10.5).strong().color(fg));
         });
 }
 
 pub fn pill_badge(ui: &mut Ui, text: &str, color: Color32) {
-    pill_chip(ui, text, color, blend_over(SURFACE, color, 0.16));
+    pill_chip(ui, text, color, blend_over(SURFACE, color, 0.14));
 }
 
-// ── Tactile Spring-Animated Controls (Asymmetric Press/Release) ─────────────
+// ── Tactile Spring-Animated Controls (Uniform Chip Sizes & Asymmetric Press) ─
+
+/// Standard matched control sizes so buttons across every tab align cleanly.
+pub const CTA_PILL_SIZE: Vec2 = Vec2::new(136.0, 36.0);
+pub const ROW_CHIP_SIZE: Vec2 = Vec2::new(78.0, 26.0);
 
 #[derive(Clone, Copy)]
 #[allow(dead_code)]
 pub enum ButtonTone {
+    /// Luminous full-pill primary CTA (top-right on every page)
     PrimaryPill,
-    Subtle,
-    Ghost,
+    /// Raised action chip with subtle surface & crisp 1px chip border (Rebuild, Verify, Download, Browse)
+    Chip,
+    /// Quieter outlined chip for secondary row actions (Open, Copy IP)
+    ChipSoft,
+    /// Destructive action chip (Cancel)
     Danger,
 }
 
@@ -575,15 +602,13 @@ pub fn ios_button(
     id_salt: impl std::hash::Hash,
     label: &str,
     tone: ButtonTone,
-    min_size: Vec2,
+    size: Vec2,
     enabled: bool,
 ) -> egui::Response {
     let id = ui.make_persistent_id(id_salt);
-    let is_pill = matches!(tone, ButtonTone::PrimaryPill);
-    let font_size = if is_pill && min_size.y >= 34.0 {
+    let is_pill = matches!(tone, ButtonTone::PrimaryPill | ButtonTone::Chip | ButtonTone::ChipSoft | ButtonTone::Danger);
+    let font_size = if matches!(tone, ButtonTone::PrimaryPill) {
         13.5
-    } else if min_size.y >= 30.0 {
-        12.5
     } else {
         11.8
     };
@@ -594,8 +619,8 @@ pub fn ios_button(
             .size()
             .x
     });
-    let pad = if is_pill { 30.0 } else { 22.0 };
-    let desired = Vec2::new((text_width + pad).max(min_size.x), min_size.y);
+    let pad = if matches!(tone, ButtonTone::PrimaryPill) { 28.0 } else { 18.0 };
+    let desired = Vec2::new((text_width + pad).max(size.x), size.y);
     let (rect, response) = ui.allocate_exact_size(
         desired,
         if enabled { Sense::click() } else { Sense::hover() },
@@ -607,50 +632,82 @@ pub fn ios_button(
     let pressed = enabled && response.is_pointer_button_down_on();
     let hovered = enabled && response.hovered();
 
-    // Asymmetric timing: snappy instant press-down (80ms), smooth spring release (160ms)
+    // Asymmetric timing: snappy instant press-down (70ms), smooth spring release (150ms)
     let press_t = springs.animate(
         ui.ctx(),
         id.with("press"),
         if pressed { 1.0 } else { 0.0 },
-        if pressed { 1.0 } else { 0.92 },
-        if pressed { 0.08 } else { 0.16 },
+        if pressed { 1.0 } else { 0.90 },
+        if pressed { 0.07 } else { 0.15 },
     );
-    let hover_t = springs.animate(ui.ctx(), id.with("hover"), if hovered { 1.0 } else { 0.0 }, 1.0, 0.15);
+    let hover_t = springs.animate(ui.ctx(), id.with("hover"), if hovered { 1.0 } else { 0.0 }, 1.0, 0.14);
 
     let scale = 1.0 - 0.032 * press_t;
     let draw_rect = Rect::from_center_size(rect.center(), rect.size() * scale);
     let radius = if is_pill {
         (draw_rect.height() * 0.5).round() as u8
     } else {
-        (draw_rect.height() * 0.28).clamp(6.0, 9.0).round() as u8
+        8
     };
 
-    let (base_bg, hover_bg, text_col) = match tone {
-        ButtonTone::PrimaryPill => (ACCENT, ACCENT_HOVER, ON_ACCENT),
-        ButtonTone::Subtle => (CONTROL_BG, CONTROL_HOVER, TEXT_PRIMARY),
-        ButtonTone::Ghost => (SURFACE, CONTROL_BG, TEXT_SECONDARY),
-        ButtonTone::Danger => (RED, Color32::from_rgb(252, 138, 138), Color32::from_rgb(28, 8, 8)),
+    let (base_bg, hover_bg, base_border, hover_border, text_col) = match tone {
+        ButtonTone::PrimaryPill => (
+            ACCENT,
+            ACCENT_HOVER,
+            ACCENT_HOVER,
+            Color32::from_rgb(205, 196, 255),
+            ON_ACCENT,
+        ),
+        ButtonTone::Chip => (
+            CONTROL_BG,
+            CONTROL_HOVER,
+            Color32::from_rgb(42, 58, 92),
+            Color32::from_rgb(70, 94, 142),
+            TEXT_PRIMARY,
+        ),
+        ButtonTone::ChipSoft => (
+            Color32::from_rgb(20, 30, 51),
+            CONTROL_BG,
+            Color32::from_rgb(34, 48, 76),
+            Color32::from_rgb(56, 76, 116),
+            TEXT_SECONDARY,
+        ),
+        ButtonTone::Danger => (
+            RED,
+            Color32::from_rgb(252, 138, 138),
+            RED,
+            Color32::from_rgb(255, 170, 170),
+            Color32::from_rgb(28, 8, 8),
+        ),
     };
 
     let fill = if !enabled {
-        blend_over(SURFACE, CONTROL_BG, 0.45)
+        blend_over(SURFACE, CONTROL_BG, 0.35)
     } else {
         let c = lerp_color(base_bg, hover_bg, hover_t);
         lerp_color(c, Color32::BLACK, press_t * 0.08)
     };
+    let border = if !enabled {
+        HAIRLINE
+    } else {
+        lerp_color(base_border, hover_border, hover_t)
+    };
     let fg = if !enabled {
         TEXT_TERTIARY
-    } else if matches!(tone, ButtonTone::Ghost) {
+    } else if matches!(tone, ButtonTone::ChipSoft) {
         lerp_color(TEXT_SECONDARY, TEXT_PRIMARY, hover_t)
     } else {
         text_col
     };
 
     let painter = ui.painter();
-    let should_fill = !matches!(tone, ButtonTone::Ghost) || hover_t > 0.02 || press_t > 0.02;
-    if should_fill {
-        painter.rect_filled(draw_rect, CornerRadius::same(radius), fill);
-    }
+    painter.rect(
+        draw_rect,
+        CornerRadius::same(radius),
+        fill,
+        Stroke::new(1.0_f32, border),
+        StrokeKind::Inside,
+    );
     painter.text(draw_rect.center(), Align2::CENTER_CENTER, label, font, fg);
     response
 }
@@ -668,7 +725,7 @@ pub fn ios_toggle(ui: &mut Ui, springs: &mut SpringBank, id_salt: impl std::hash
         *on = !*on;
     }
 
-    let t = springs.animate(ui.ctx(), id.with("pos"), if *on { 1.0 } else { 0.0 }, 0.85, 0.20);
+    let t = springs.animate(ui.ctx(), id.with("pos"), if *on { 1.0 } else { 0.0 }, 0.88, 0.18);
     let pressed = response.is_pointer_button_down_on();
     let press = springs.animate(
         ui.ctx(),
@@ -723,7 +780,7 @@ pub fn ios_segmented<T: Copy + PartialEq>(
     let painter = ui.painter();
     painter.rect_filled(outer, CornerRadius::same(8), INPUT_BG);
 
-    let thumb_idx = springs.animate(ui.ctx(), id.with("seg"), active_idx as f32, 1.0, 0.20);
+    let thumb_idx = springs.animate(ui.ctx(), id.with("seg"), active_idx as f32, 1.0, 0.18);
     let thumb_rect = Rect::from_min_size(
         Pos2::new(outer.left() + 2.0 + thumb_idx * seg_w, outer.top() + 2.0),
         Vec2::new(seg_w, h - 4.0),
