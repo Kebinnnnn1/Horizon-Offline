@@ -40,13 +40,14 @@ pub const AMBER: Color32 = Color32::from_rgb(251, 191, 36); // #FBBF24
 pub const RED: Color32 = Color32::from_rgb(248, 113, 113); // #F87171
 
 pub const HORIZON_LOGO_PNG: &[u8] = include_bytes!("../assets/horizon.png");
+pub const APP_ICON_PNG: &[u8] = include_bytes!("../assets/app_icon.png");
 
 pub fn horizon_window_icon() -> Option<egui::IconData> {
-    eframe::icon_data::from_png_bytes(HORIZON_LOGO_PNG).ok()
+    eframe::icon_data::from_png_bytes(APP_ICON_PNG).ok()
 }
 
 pub fn load_horizon_logo_texture(ctx: &egui::Context) -> Option<TextureHandle> {
-    let icon = horizon_window_icon()?;
+    let icon = eframe::icon_data::from_png_bytes(HORIZON_LOGO_PNG).ok()?;
     let size = [icon.width as usize, icon.height as usize];
     let img = ColorImage::from_rgba_unmultiplied(size, &icon.rgba);
     Some(ctx.load_texture("horizon_logo", img, TextureOptions::LINEAR))
@@ -696,7 +697,7 @@ pub fn page_header(
     } else {
         let total_w = avail;
         let left_w = (total_w - right_w - 14.0).max(160.0);
-        let height = 52.0_f32;
+        let height = 58.0_f32;
         let (rect, _) = ui.allocate_exact_size(Vec2::new(total_w, height), Sense::hover());
 
         let left_rect = Rect::from_min_size(rect.min, Vec2::new(left_w, height));
@@ -705,9 +706,9 @@ pub fn page_header(
                 .max_rect(left_rect)
                 .layout(Layout::top_down(Align::LEFT)),
         );
+        left_ui.spacing_mut().item_spacing.y = 3.0;
         left_ui.set_clip_rect(left_rect.intersect(ui.clip_rect()));
         left_ui.add(egui::Label::new(RichText::new(title).size(25.0).strong().color(TEXT_PRIMARY)).truncate());
-        left_ui.add_space(2.0);
         left_ui.add(egui::Label::new(RichText::new(subtitle).size(12.0).color(TEXT_SECONDARY)).truncate());
 
         let right_rect = Rect::from_min_size(
@@ -723,7 +724,7 @@ pub fn page_header(
     }
 }
 
-/// Composites a crisp `16×32` front-view Minecraft character sprite (base + outer overlay layers)
+/// Composites a crisp `36×32` front + back Minecraft character sprite (base + outer overlay layers)
 /// from a `64×64` or `64×32` RGBA skin PNG and uploads it with `NEAREST` pixel-art filtering.
 pub fn build_skin_preview_texture(
     ctx: &egui::Context,
@@ -732,7 +733,7 @@ pub fn build_skin_preview_texture(
     src_h: u32,
     slim: bool,
 ) -> TextureHandle {
-    let out_w = 16usize;
+    let out_w = 36usize;
     let out_h = 32usize;
     let mut canvas = vec![0u8; out_w * out_h * 4];
 
@@ -770,28 +771,48 @@ pub fn build_skin_preview_texture(
 
     let arm_w = if slim { 3 } else { 4 };
     let left_arm_x = 4 - arm_w;
+    let bx = 20usize; // Back view X offset (16px front + 4px gap)
 
-    // Base layers (Head, Torso, Right Arm, Left Arm, Right Leg, Left Leg)
+    // ── Front view (x: 0..16) ──
     blit(8, 8, 8, 8, 4, 0, false); // Head
     blit(20, 20, 8, 12, 4, 8, false); // Torso
     blit(44, 20, arm_w, 12, left_arm_x, 8, false); // Right arm (viewer left)
     blit(4, 20, 4, 12, 4, 20, false); // Right leg (viewer left)
 
+    // ── Back view (x: 20..36) ──
+    blit(24, 8, 8, 8, bx + 4, 0, false); // Head back
+    blit(32, 20, 8, 12, bx + 4, 8, false); // Torso back
+    blit(48 + arm_w, 20, arm_w, 12, bx + 12, 8, false); // Right arm back (viewer right)
+    blit(12, 20, 4, 12, bx + 8, 20, false); // Right leg back (viewer right)
+
     if src_h >= 64 {
-        blit(36, 52, arm_w, 12, 12, 8, false); // Left arm (viewer right)
-        blit(20, 52, 4, 12, 8, 20, false); // Left leg (viewer right)
-        // Outer layers (Hat, Jacket, Sleeves, Pants)
-        blit(40, 8, 8, 8, 4, 0, true); // Hat
-        blit(20, 36, 8, 12, 4, 8, true); // Jacket
-        blit(44, 36, arm_w, 12, left_arm_x, 8, true); // Right sleeve
-        blit(52, 52, arm_w, 12, 12, 8, true); // Left sleeve
-        blit(4, 36, 4, 12, 4, 20, true); // Right pants
-        blit(4, 52, 4, 12, 8, 20, true); // Left pants
+        // Front left limbs + overlays
+        blit(36, 52, arm_w, 12, 12, 8, false);
+        blit(20, 52, 4, 12, 8, 20, false);
+        blit(40, 8, 8, 8, 4, 0, true);
+        blit(20, 36, 8, 12, 4, 8, true);
+        blit(44, 36, arm_w, 12, left_arm_x, 8, true);
+        blit(52, 52, arm_w, 12, 12, 8, true);
+        blit(4, 36, 4, 12, 4, 20, true);
+        blit(4, 52, 4, 12, 8, 20, true);
+
+        // Back left limbs + overlays
+        blit(40 + arm_w, 52, arm_w, 12, bx + left_arm_x, 8, false);
+        blit(28, 52, 4, 12, bx + 4, 20, false);
+        blit(56, 8, 8, 8, bx + 4, 0, true);
+        blit(32, 36, 8, 12, bx + 4, 8, true);
+        blit(48 + arm_w, 36, arm_w, 12, bx + 12, 8, true);
+        blit(56 + arm_w, 52, arm_w, 12, bx + left_arm_x, 8, true);
+        blit(12, 36, 4, 12, bx + 8, 20, true);
+        blit(12, 52, 4, 12, bx + 4, 20, true);
     } else {
         // Legacy 64x32 skin mirrors right limbs onto left
         blit(44, 20, arm_w, 12, 12, 8, false);
         blit(4, 20, 4, 12, 8, 20, false);
         blit(40, 8, 8, 8, 4, 0, true);
+        blit(48 + arm_w, 20, arm_w, 12, bx + left_arm_x, 8, false);
+        blit(12, 20, 4, 12, bx + 4, 20, false);
+        blit(56, 8, 8, 8, bx + 4, 0, true);
     }
 
     let img = ColorImage::from_rgba_unmultiplied([out_w, out_h], &canvas);
@@ -1126,10 +1147,14 @@ mod tests {
 
     #[test]
     fn embedded_horizon_logo_decodes_cleanly() {
-        let icon = horizon_window_icon().expect("assets/horizon.png should decode");
-        assert_eq!(icon.width, 128);
-        assert_eq!(icon.height, 128);
-        assert_eq!(icon.rgba.len(), 128 * 128 * 4);
+        let icon = horizon_window_icon().expect("assets/app_icon.png should decode");
+        assert_eq!(icon.width, 256);
+        assert_eq!(icon.height, 256);
+        assert_eq!(icon.rgba.len(), 256 * 256 * 4);
+        let logo = eframe::icon_data::from_png_bytes(HORIZON_LOGO_PNG)
+            .expect("assets/horizon.png should decode");
+        assert_eq!(logo.width, 128);
+        assert_eq!(logo.height, 128);
     }
 
     #[test]

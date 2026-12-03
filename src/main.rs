@@ -120,6 +120,7 @@ struct HorizonOfflineApp {
     skins: Vec<SkinEntry>,
     skin_preview: Option<TextureHandle>,
     skin_preview_key: (String, bool),
+    skin_notice: Option<(String, bool)>,
     version_filter: VersionFilter,
     version_search: String,
     show_logs: bool,
@@ -153,6 +154,7 @@ impl HorizonOfflineApp {
             skins,
             skin_preview: None,
             skin_preview_key: (String::new(), false),
+            skin_notice: None,
             version_filter: VersionFilter::Release,
             version_search: String::new(),
             show_logs: false,
@@ -1053,6 +1055,8 @@ impl HorizonOfflineApp {
     // ── Custom Skin Tab ─────────────────────────────────────────────────────
 
     fn ui_skins_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        self.sync_skin_preview(ctx);
+
         let mut do_upload = false;
         page_header(
             ui,
@@ -1065,7 +1069,7 @@ impl HorizonOfflineApp {
                 }
             },
         );
-        ui.add_space(12.0);
+        ui.add_space(10.0);
 
         if do_upload {
             let mut dialog = rfd::FileDialog::new().add_filter("Minecraft Skin PNG", &["png"]);
@@ -1075,24 +1079,45 @@ impl HorizonOfflineApp {
             if let Some(src) = dialog.pick_file() {
                 match import_skin_png(&src) {
                     Ok(saved) => {
+                        let fname = saved
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned();
                         self.settings.skin_path = saved.to_string_lossy().into_owned();
                         self.save_current_settings();
                         self.refresh_skins();
+                        // Force texture reload even if re-uploading the same filename
+                        self.skin_preview_key = (String::new(), false);
                         self.sync_skin_preview(ctx);
-                        Self::set_status(
-                            &self.shared,
-                            format!(
-                                "Skin active: {}",
-                                saved.file_name().unwrap_or_default().to_string_lossy()
-                            ),
-                            None,
-                        );
+                        let msg = format!("Active skin updated: {fname}");
+                        self.skin_notice = Some((msg.clone(), false));
+                        Self::push_log(&self.shared, format!("[OK] {msg}"));
+                        Self::set_status(&self.shared, msg, None);
                     }
                     Err(err) => {
+                        self.skin_notice = Some((err.clone(), true));
+                        Self::push_log(&self.shared, format!("[WARN] Skin upload failed: {err}"));
                         Self::set_status(&self.shared, err, None);
                     }
                 }
             }
+        }
+
+        if let Some((msg, is_err)) = &self.skin_notice {
+            let accent = if *is_err { RED } else { GREEN };
+            egui::Frame::new()
+                .fill(blend_over(CANVAS, accent, 0.12))
+                .stroke(Stroke::new(1.0_f32, blend_over(CANVAS, accent, 0.35)))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(12, 7))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        status_dot(ui, accent);
+                        ui.add(egui::Label::new(RichText::new(msg).size(12.0).color(TEXT_PRIMARY)).wrap());
+                    });
+                });
+            ui.add_space(10.0);
         }
 
         let mut model = if self.settings.skin_slim {
@@ -1103,8 +1128,9 @@ impl HorizonOfflineApp {
         let mut select_skin: Option<PathBuf> = None;
         let mut delete_skin: Option<PathBuf> = None;
         let mut reset_skin = false;
+        let mut refresh_skins = false;
 
-        let wide = ui.available_width() >= 600.0;
+        let wide = ui.available_width() >= 620.0;
 
         let render_preview_card = |ui: &mut egui::Ui,
                                    springs: &mut SpringBank,
@@ -1114,22 +1140,24 @@ impl HorizonOfflineApp {
                                    reset_skin: &mut bool| {
             surface_card().show(ui, |ui| {
                 ui.vertical_centered(|ui| {
-                    ui.add_space(6.0);
+                    ui.add_space(4.0);
                     if let Some(tex) = preview {
                         egui::Frame::new()
                             .fill(Color32::from_rgb(13, 20, 35))
                             .stroke(Stroke::new(1.0_f32, HAIRLINE))
                             .corner_radius(CornerRadius::same(10))
-                            .inner_margin(Margin::symmetric(28, 14))
+                            .inner_margin(Margin::symmetric(16, 14))
                             .show(ui, |ui| {
-                                ui.image((tex.id(), Vec2::new(96.0, 192.0)));
+                                ui.image((tex.id(), Vec2::new(180.0, 160.0)));
                             });
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Front  ·  Back").size(10.5).color(TEXT_TERTIARY));
                     } else {
                         egui::Frame::new()
                             .fill(Color32::from_rgb(13, 20, 35))
                             .stroke(Stroke::new(1.0_f32, HAIRLINE))
                             .corner_radius(CornerRadius::same(10))
-                            .inner_margin(Margin::symmetric(24, 52))
+                            .inner_margin(Margin::symmetric(24, 54))
                             .show(ui, |ui| {
                                 ui.label(RichText::new("Default Skin").size(13.0).strong().color(TEXT_SECONDARY));
                                 ui.add_space(4.0);
@@ -1137,7 +1165,7 @@ impl HorizonOfflineApp {
                             });
                     }
 
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
                     let active_name = if active_path.trim().is_empty() {
                         "Using Horizon default skin".to_owned()
                     } else {
@@ -1147,7 +1175,7 @@ impl HorizonOfflineApp {
                             .unwrap_or("Custom skin")
                             .to_owned()
                     };
-                    ui.label(RichText::new(active_name).size(13.0).strong().color(TEXT_PRIMARY));
+                    ui.add(egui::Label::new(RichText::new(active_name).size(13.0).strong().color(TEXT_PRIMARY)).truncate());
                     ui.add_space(8.0);
 
                     ios_segmented(
@@ -1156,7 +1184,7 @@ impl HorizonOfflineApp {
                         "skin_model_seg",
                         model,
                         &[(SkinModel::Classic, "Classic"), (SkinModel::Slim, "Slim")],
-                        92.0,
+                        94.0,
                     );
                     ui.add_space(8.0);
                     if ios_button(
@@ -1183,11 +1211,12 @@ impl HorizonOfflineApp {
                                    active_path: &str,
                                    shared: &Arc<Mutex<SharedWorker>>,
                                    select_skin: &mut Option<PathBuf>,
-                                   delete_skin: &mut Option<PathBuf>| {
+                                   delete_skin: &mut Option<PathBuf>,
+                                   refresh_skins: &mut bool| {
             split_row(
                 ui,
                 26.0,
-                ROW_CHIP_SIZE.x,
+                ROW_CHIP_SIZE.x + 36.0,
                 |ui, _| {
                     ui.label(
                         RichText::new("SAVED SKINS")
@@ -1197,6 +1226,12 @@ impl HorizonOfflineApp {
                     );
                 },
                 |ui| {
+                    if icon_refresh_button(ui, springs, "skins_ref", true)
+                        .on_hover_text("Rescan skins folder")
+                        .clicked()
+                    {
+                        *refresh_skins = true;
+                    }
                     if ios_button(ui, springs, "skins_open", "Open", ButtonTone::ChipSoft, ROW_CHIP_SIZE, true).clicked()
                         && let Err(err) = open_folder_in_explorer(&default_skins_dir())
                     {
@@ -1204,7 +1239,7 @@ impl HorizonOfflineApp {
                     }
                 },
             );
-            ui.add_space(4.0);
+            ui.add_space(6.0);
 
             grouped_card().show(ui, |ui| {
                 if skins.is_empty() {
@@ -1213,7 +1248,7 @@ impl HorizonOfflineApp {
                         ui.label(RichText::new("No custom skins yet").size(13.5).strong().color(TEXT_PRIMARY));
                         ui.add_space(4.0);
                         ui.label(
-                            RichText::new("Click 'Upload PNG' to import a Minecraft skin.")
+                            RichText::new("Click 'Upload PNG' to import a 64×64 or 64×32 Minecraft skin.")
                                 .size(12.0)
                                 .color(TEXT_SECONDARY),
                         );
@@ -1265,31 +1300,42 @@ impl HorizonOfflineApp {
 
         if wide {
             let total_w = ui.available_width();
-            let left_col_w = 236.0_f32;
-            let right_col_w = (total_w - left_col_w - 14.0).max(200.0);
+            let avail_h = ui.available_height();
+            let left_col_w = 248.0_f32;
+            let gap = 14.0_f32;
+            let right_col_w = (total_w - left_col_w - gap).max(200.0);
             ui.horizontal_top(|ui| {
-                ui.allocate_ui(Vec2::new(left_col_w, ui.available_height()), |ui| {
-                    render_preview_card(
-                        ui,
-                        &mut self.springs,
-                        self.skin_preview.as_ref(),
-                        &self.settings.skin_path,
-                        &mut model,
-                        &mut reset_skin,
-                    );
-                });
-                ui.add_space(6.0);
-                ui.allocate_ui(Vec2::new(right_col_w, ui.available_height()), |ui| {
-                    render_library_card(
-                        ui,
-                        &mut self.springs,
-                        &self.skins,
-                        &self.settings.skin_path,
-                        &self.shared,
-                        &mut select_skin,
-                        &mut delete_skin,
-                    );
-                });
+                ui.spacing_mut().item_spacing.x = gap;
+                ui.allocate_ui_with_layout(
+                    Vec2::new(left_col_w, avail_h),
+                    Layout::top_down(Align::LEFT),
+                    |ui| {
+                        render_preview_card(
+                            ui,
+                            &mut self.springs,
+                            self.skin_preview.as_ref(),
+                            &self.settings.skin_path,
+                            &mut model,
+                            &mut reset_skin,
+                        );
+                    },
+                );
+                ui.allocate_ui_with_layout(
+                    Vec2::new(right_col_w, avail_h),
+                    Layout::top_down(Align::LEFT),
+                    |ui| {
+                        render_library_card(
+                            ui,
+                            &mut self.springs,
+                            &self.skins,
+                            &self.settings.skin_path,
+                            &self.shared,
+                            &mut select_skin,
+                            &mut delete_skin,
+                            &mut refresh_skins,
+                        );
+                    },
+                );
             });
         } else {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -1310,10 +1356,16 @@ impl HorizonOfflineApp {
                     &self.shared,
                     &mut select_skin,
                     &mut delete_skin,
+                    &mut refresh_skins,
                 );
             });
         }
 
+        if refresh_skins {
+            self.refresh_skins();
+            self.skin_preview_key = (String::new(), false);
+            self.sync_skin_preview(ctx);
+        }
         let new_slim = matches!(model, SkinModel::Slim);
         if new_slim != self.settings.skin_slim {
             self.settings.skin_slim = new_slim;
@@ -1324,11 +1376,15 @@ impl HorizonOfflineApp {
             self.settings.skin_path.clear();
             self.save_current_settings();
             self.sync_skin_preview(ctx);
+            self.skin_notice = Some(("Reset to default Horizon skin".to_owned(), false));
             Self::set_status(&self.shared, "Reset to default Horizon skin", None);
         } else if let Some(path) = select_skin {
+            let fname = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
             self.settings.skin_path = path.to_string_lossy().into_owned();
             self.save_current_settings();
+            self.skin_preview_key = (String::new(), false);
             self.sync_skin_preview(ctx);
+            self.skin_notice = Some((format!("Active skin: {fname}"), false));
             Self::set_status(&self.shared, "Custom skin selected", None);
         } else if let Some(path) = delete_skin {
             if self.settings.skin_path.eq_ignore_ascii_case(&path.to_string_lossy()) {
@@ -1337,6 +1393,7 @@ impl HorizonOfflineApp {
             }
             let _ = std::fs::remove_file(&path);
             self.refresh_skins();
+            self.skin_preview_key = (String::new(), false);
             self.sync_skin_preview(ctx);
         }
     }
