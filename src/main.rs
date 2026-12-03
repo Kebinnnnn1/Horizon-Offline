@@ -809,6 +809,13 @@ impl HorizonOfflineApp {
         let mut act_java = false;
         let mut act_prepare = false;
         let mut act_lan = false;
+        let mut act_sync_host: Option<(String, u16)> = None;
+        let mut act_open_mods_tab = false;
+        let first_lan_host = self
+            .discovered_lan_hosts
+            .lock()
+            .ok()
+            .and_then(|g| g.first().cloned());
 
         grouped_card().show(ui, |ui| {
             let res_detail = res_dir
@@ -941,6 +948,46 @@ impl HorizonOfflineApp {
                 },
             );
             ui.add_space(5.0);
+            hairline_divider(ui);
+
+            // 7. Server Mods quick sync row (auto-discovered LAN/dedicated server or manual Mods tab)
+            ui.add_space(5.0);
+            let sync_row = SplitRow::new(ui, 28.0, ROW_CHIP_SIZE.x);
+            sync_row.left(ui, |ui, left_w| {
+                let (dot_col, summary) = if let Some(h) = &first_lan_host {
+                    (
+                        ACCENT,
+                        format!("Found {} ({}) · {} mod(s)", h.host_name, h.ip, h.mods_count),
+                    )
+                } else {
+                    (
+                        TEXT_TERTIARY,
+                        "Auto-download & match a LAN or dedicated server's mods".to_owned(),
+                    )
+                };
+                status_dot(ui, dot_col);
+                left_label(ui, 114.0, RichText::new("Server Mods").size(12.5).strong().color(TEXT_PRIMARY));
+                left_label(
+                    ui,
+                    (left_w - 134.0).max(40.0),
+                    RichText::new(summary).size(12.0).color(TEXT_SECONDARY),
+                );
+            });
+            sync_row.right(ui, |ui| {
+                let tone = if first_lan_host.is_some() {
+                    ButtonTone::Chip
+                } else {
+                    ButtonTone::ChipSoft
+                };
+                if ios_button(ui, &mut self.springs, "row_srv_sync", "Sync Mods", tone, ROW_CHIP_SIZE, !busy).clicked() {
+                    if let Some(h) = &first_lan_host {
+                        act_sync_host = Some((h.ip.clone(), h.port));
+                    } else {
+                        act_open_mods_tab = true;
+                    }
+                }
+            });
+            ui.add_space(5.0);
         });
 
         if do_refresh {
@@ -958,6 +1005,10 @@ impl HorizonOfflineApp {
             self.spawn_download_java(ctx.clone());
         } else if act_lan {
             self.spawn_allow_lan_firewall(ctx.clone());
+        } else if let Some((ip, port)) = act_sync_host {
+            self.spawn_check_lan_host(ctx.clone(), ip, port, true);
+        } else if act_open_mods_tab {
+            self.switch_tab(Tab::Mods);
         }
     }
 
