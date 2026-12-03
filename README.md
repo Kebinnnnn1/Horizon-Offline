@@ -46,4 +46,4 @@ scripts/allow-lan-firewall.ps1  # Windows Defender Firewall LAN rules helper (TC
 
 ## License
 
-Launcher code and scripts are MIT — see [LICENSE](LICENSE). Bundled Horizon engine binaries are subject to Horizon's LGPL-3.0-or-later license (shipped in `horizon/LICENSE` and `horizon/LICENSES/`). Minecraft is a trademark of Mojang AB / Microsoft Corporation; this project never distributes Mojang game files or assets.
+Launcher code and scripts are MIT — see [LICENSE](LICENSE). Bundled Horizon engine binaries are built from [horizon-rust/horizon](https://github.com/horizon-rust/horizon) and are subject to Horizon's LGPL-3.0-or-later license (shipped in `horizon/LICENSE` and `horizon/LICENSES/`). Minecraft is a trademark of Mojang AB / Microsoft Corporation; this project never distributes Mojang game files or assets.
