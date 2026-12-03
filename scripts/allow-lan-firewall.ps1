@@ -58,7 +58,9 @@ foreach ($ruleName in @(
     "Horizon Offline LAN (Bundled)",
     "Horizon Offline LAN (Engine)",
     "Horizon Offline LAN (Custom)",
-    "Horizon Offline LAN Discovery (UDP 4445)"
+    "Horizon Offline LAN Discovery (UDP 4445)",
+    "Horizon Offline LAN Mod Sync (TCP 4446)",
+    "Horizon Offline LAN Mod Sync (UDP 4446)"
 )) {
     & netsh advfirewall firewall delete rule name="$ruleName" | Out-Null
 }
@@ -71,6 +73,8 @@ for ($i = 0; $i -lt $targets.Count; $i++) {
 }
 
 & netsh advfirewall firewall add rule name="Horizon Offline LAN Discovery (UDP 4445)" dir=in action=allow protocol=UDP localport=4445 enable=yes profile=any | Out-Null
+& netsh advfirewall firewall add rule name="Horizon Offline LAN Mod Sync (TCP 4446)" dir=in action=allow protocol=TCP localport=4446 enable=yes profile=any | Out-Null
+& netsh advfirewall firewall add rule name="Horizon Offline LAN Mod Sync (UDP 4446)" dir=in action=allow protocol=UDP localport=4446 enable=yes profile=any | Out-Null
 
 Write-Output "[OK] Windows Firewall configured for Horizon Offline LAN multiplayer."
 exit 0

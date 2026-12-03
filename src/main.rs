@@ -1,9 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod horizon;
+mod lan_sync;
 mod mojang;
 mod ui_kit;
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -24,6 +26,11 @@ use horizon::{
     run_horizon_prepare, save_settings, scan_installed_mods, scan_resource_packs,
     scan_saved_skins, scan_shader_packs, set_mod_enabled, set_picked_shader_pack,
     set_resource_pack_enabled,
+};
+use lan_sync::{
+    DiscoveredHost, LAN_SYNC_PORT, LanModHost, LanModManifest, ModSyncDiff, apply_mod_sync,
+    compute_enabled_hmod_manifest, compute_sync_diff, fetch_host_manifest,
+    spawn_lan_discovery_listener,
 };
 use mojang::{
     DEFAULT_JAVA_COMPONENT, DownloadOptions, VersionManifest, download_java_runtime,
@@ -79,6 +86,13 @@ enum SkinModel {
     Slim,
 }
 
+#[derive(Clone, Debug)]
+struct PendingLanSync {
+    host_ip: String,
+    manifest: LanModManifest,
+    diff: ModSyncDiff,
+}
+
 struct SharedWorker {
     busy: bool,
     status: String,
@@ -90,6 +104,9 @@ struct SharedWorker {
     last_java_home: Option<PathBuf>,
     lan_firewall_ok: bool,
     lan_ip: Option<String>,
+    pending_lan_sync: Option<PendingLanSync>,
+    lan_sync_notice: Option<(String, bool)>,
+    lan_probing: bool,
 }
 
 impl Default for SharedWorker {
@@ -105,6 +122,9 @@ impl Default for SharedWorker {
             last_java_home: None,
             lan_firewall_ok: false,
             lan_ip: None,
+            pending_lan_sync: None,
+            lan_sync_notice: None,
+            lan_probing: false,
         }
     }
 }
@@ -122,6 +142,12 @@ struct HorizonOfflineApp {
     skin_preview: Option<TextureHandle>,
     skin_preview_key: (String, bool),
     skin_notice: Option<(String, bool)>,
+    lan_host: Option<LanModHost>,
+    lan_hosting_flag: Arc<AtomicBool>,
+    discovered_lan_hosts: Arc<Mutex<Vec<DiscoveredHost>>>,
+    lan_host_ip_input: String,
+    dismissed_lan_hosts: HashSet<(String, String)>,
+    auto_probed_lan_hosts: HashSet<(String, String)>,
     version_filter: VersionFilter,
     version_search: String,
     show_logs: bool,
@@ -143,6 +169,17 @@ impl HorizonOfflineApp {
         let resource_packs = scan_resource_packs(&game_dir);
         let skins = scan_saved_skins();
 
+        let lan_hosting_flag = Arc::new(AtomicBool::new(false));
+        let discovered_lan_hosts = Arc::new(Mutex::new(Vec::new()));
+        let local_ip = detect_lan_ipv4();
+        let repaint_ctx = cc.egui_ctx.clone();
+        spawn_lan_discovery_listener(
+            Arc::clone(&discovered_lan_hosts),
+            Arc::clone(&lan_hosting_flag),
+            local_ip,
+            move || repaint_ctx.request_repaint(),
+        );
+
         let mut app = Self {
             tab: Tab::Play,
             pack_subtab: PackSubTab::Shaders,
@@ -156,6 +193,12 @@ impl HorizonOfflineApp {
             skin_preview: None,
             skin_preview_key: (String::new(), false),
             skin_notice: None,
+            lan_host: None,
+            lan_hosting_flag,
+            discovered_lan_hosts,
+            lan_host_ip_input: String::new(),
+            dismissed_lan_hosts: HashSet::new(),
+            auto_probed_lan_hosts: HashSet::new(),
             version_filter: VersionFilter::Release,
             version_search: String::new(),
             show_logs: false,
@@ -1656,9 +1699,373 @@ impl HorizonOfflineApp {
         }
     }
 
+    fn toggle_lan_mod_hosting(&mut self, enable: bool) {
+        if enable {
+            if self.lan_host.is_some() {
+                return;
+            }
+            let game_dir = PathBuf::from(&self.settings.game_dir);
+            let name = if self.settings.username.trim().is_empty() {
+                "Player".to_owned()
+            } else {
+                self.settings.username.trim().to_owned()
+            };
+            match LanModHost::start(game_dir, name, LAN_SYNC_PORT) {
+                Ok(host) => {
+                    self.lan_hosting_flag.store(true, Ordering::Relaxed);
+                    self.lan_host = Some(host);
+                    let msg = format!("Sharing enabled .hmod mods on LAN port {LAN_SYNC_PORT}.");
+                    Self::push_log(&self.shared, format!("[OK] {msg}"));
+                    if let Ok(mut g) = self.shared.lock() {
+                        g.lan_sync_notice = Some((msg, false));
+                    }
+                }
+                Err(err) => {
+                    self.lan_hosting_flag.store(false, Ordering::Relaxed);
+                    Self::push_log(&self.shared, format!("[ERROR] {err}"));
+                    if let Ok(mut g) = self.shared.lock() {
+                        g.lan_sync_notice = Some((err, true));
+                    }
+                }
+            }
+        } else if let Some(host) = self.lan_host.take() {
+            host.stop();
+            self.lan_hosting_flag.store(false, Ordering::Relaxed);
+            Self::push_log(&self.shared, "Stopped sharing LAN mods.");
+            if let Ok(mut g) = self.shared.lock() {
+                g.lan_sync_notice = None;
+            }
+        }
+    }
+
+    fn spawn_check_lan_host(&mut self, ctx: egui::Context, host_ip: String, port: u16, manual: bool) {
+        if let Ok(mut g) = self.shared.lock() {
+            if g.lan_probing || g.busy {
+                return;
+            }
+            g.lan_probing = true;
+            if manual {
+                g.lan_sync_notice = Some((format!("Checking LAN host {host_ip}..."), false));
+            }
+        }
+        let shared = Arc::clone(&self.shared);
+        let game_dir = PathBuf::from(&self.settings.game_dir);
+        thread::spawn(move || {
+            match fetch_host_manifest(&host_ip, port) {
+                Ok(manifest) => {
+                    let diff = compute_sync_diff(&game_dir, &manifest);
+                    if let Ok(mut g) = shared.lock() {
+                        g.lan_probing = false;
+                        if diff.is_in_sync() {
+                            if manual {
+                                g.lan_sync_notice = Some((
+                                    format!(
+                                        "Your mods already match {} ({host_ip}) — ready to join LAN!",
+                                        manifest.host_name
+                                    ),
+                                    false,
+                                ));
+                            }
+                        } else {
+                            g.lan_sync_notice = None;
+                            g.pending_lan_sync = Some(PendingLanSync {
+                                host_ip: host_ip.clone(),
+                                manifest,
+                                diff,
+                            });
+                        }
+                    }
+                }
+                Err(err) => {
+                    if let Ok(mut g) = shared.lock() {
+                        g.lan_probing = false;
+                        if manual {
+                            g.lan_sync_notice = Some((err, true));
+                        }
+                    }
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn spawn_apply_lan_sync(&mut self, ctx: egui::Context, pending: PendingLanSync) {
+        if self.shared.lock().map(|g| g.busy).unwrap_or(true) {
+            return;
+        }
+        if let Ok(mut g) = self.shared.lock() {
+            g.busy = true;
+            g.progress = 0.05;
+            g.status = format!("Syncing LAN mods from {}...", pending.manifest.host_name);
+            g.pending_lan_sync = None;
+            g.lan_sync_notice = None;
+        }
+        let shared = Arc::clone(&self.shared);
+        let game_dir = PathBuf::from(&self.settings.game_dir);
+        thread::spawn(move || {
+            let on_progress = |msg: &str, frac: f32| {
+                Self::set_status(&shared, msg, Some(frac));
+                ctx.request_repaint();
+            };
+            let on_log = |line: &str| {
+                Self::push_log(&shared, line.to_owned());
+                ctx.request_repaint();
+            };
+            let res = apply_mod_sync(
+                &game_dir,
+                &pending.host_ip,
+                &pending.manifest,
+                &pending.diff,
+                &on_progress,
+                &on_log,
+            );
+            if let Ok(mut g) = shared.lock() {
+                g.busy = false;
+                g.needs_refresh = true;
+                match res {
+                    Ok(()) => {
+                        g.progress = 1.0;
+                        g.status = "LAN mods synced!".to_owned();
+                        g.lan_sync_notice = Some((
+                            format!(
+                                "Synced {} mod(s) from {} — ready to launch & join LAN!",
+                                pending.manifest.mods.len(),
+                                pending.manifest.host_name
+                            ),
+                            false,
+                        ));
+                    }
+                    Err(err) => {
+                        g.progress = 0.0;
+                        g.status = format!("LAN sync failed: {err}");
+                        g.lan_sync_notice = Some((err.clone(), true));
+                        g.logs.push(redact_endpoints(&format!("[ERROR] {err}")));
+                    }
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn check_discovered_lan_hosts(&mut self, ctx: &egui::Context, busy: bool) {
+        if self.lan_host.is_some() || busy {
+            return;
+        }
+        let already_prompting = self
+            .shared
+            .lock()
+            .map(|g| g.pending_lan_sync.is_some() || g.lan_probing)
+            .unwrap_or(true);
+        if already_prompting {
+            return;
+        }
+        let hosts: Vec<DiscoveredHost> = self
+            .discovered_lan_hosts
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        if hosts.is_empty() {
+            return;
+        }
+        let game_dir = PathBuf::from(&self.settings.game_dir);
+        let local_fp = compute_enabled_hmod_manifest(&game_dir, "", LAN_SYNC_PORT).fingerprint;
+        for h in hosts {
+            let key = (h.ip.clone(), h.fingerprint.clone());
+            if h.fingerprint == local_fp
+                || self.dismissed_lan_hosts.contains(&key)
+                || self.auto_probed_lan_hosts.contains(&key)
+            {
+                continue;
+            }
+            self.auto_probed_lan_hosts.insert(key);
+            self.spawn_check_lan_host(ctx.clone(), h.ip, h.port, false);
+            break;
+        }
+    }
+
+    fn ui_lan_sync_modal(&mut self, ctx: &egui::Context, busy: bool) {
+        let pending = self
+            .shared
+            .lock()
+            .ok()
+            .and_then(|g| g.pending_lan_sync.clone());
+        let Some(pending) = pending else {
+            return;
+        };
+
+        let screen = ctx.screen_rect();
+        egui::Area::new(Id::new("lan_sync_backdrop"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (_, _) = ui.allocate_exact_size(screen.size(), Sense::click());
+                ui.painter().rect_filled(
+                    screen,
+                    CornerRadius::ZERO,
+                    Color32::from_rgba_unmultiplied(6, 10, 20, 185),
+                );
+            });
+
+        let mut accept = false;
+        let mut dismiss = false;
+        let modal_w = (screen.width() - 48.0).clamp(320.0, 480.0);
+
+        egui::Area::new(Id::new("lan_sync_modal"))
+            .order(egui::Order::Tooltip)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_width(modal_w);
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(18, 27, 46))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(48, 66, 104)))
+                    .corner_radius(CornerRadius::same(14))
+                    .inner_margin(Margin::same(18))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            status_dot(ui, ACCENT);
+                            ui.label(
+                                RichText::new("LAN Mod Sync Required")
+                                    .size(16.0)
+                                    .strong()
+                                    .color(TEXT_PRIMARY),
+                            );
+                        });
+                        ui.add_space(6.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!(
+                                    "{} ({}) is hosting a LAN world with different mods. Download & match the required mods for LAN play?",
+                                    pending.manifest.host_name, pending.host_ip
+                                ))
+                                .size(12.5)
+                                .color(TEXT_SECONDARY),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(12.0);
+
+                        egui::Frame::new()
+                            .fill(Color32::from_rgb(13, 20, 35))
+                            .stroke(Stroke::new(1.0_f32, HAIRLINE))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::symmetric(12, 10))
+                            .show(ui, |ui| {
+                                egui::ScrollArea::vertical()
+                                    .max_height(160.0)
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                        if !pending.diff.to_download.is_empty() {
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "Download ({} · {})",
+                                                    pending.diff.to_download.len(),
+                                                    format_size_short(pending.diff.download_bytes())
+                                                ))
+                                                .size(11.0)
+                                                .strong()
+                                                .color(GREEN),
+                                            );
+                                            for m in &pending.diff.to_download {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "  + {} v{} ({})",
+                                                        m.name,
+                                                        m.version,
+                                                        format_size_short(m.size_bytes)
+                                                    ))
+                                                    .size(12.0)
+                                                    .color(TEXT_PRIMARY),
+                                                );
+                                            }
+                                            ui.add_space(4.0);
+                                        }
+                                        if !pending.diff.to_enable.is_empty() {
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "Enable local ({})",
+                                                    pending.diff.to_enable.len()
+                                                ))
+                                                .size(11.0)
+                                                .strong()
+                                                .color(ACCENT),
+                                            );
+                                            for id in &pending.diff.to_enable {
+                                                ui.label(
+                                                    RichText::new(format!("  • {id}"))
+                                                        .size(12.0)
+                                                        .color(TEXT_PRIMARY),
+                                                );
+                                            }
+                                            ui.add_space(4.0);
+                                        }
+                                        if !pending.diff.to_disable.is_empty() {
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "Disable extra ({})",
+                                                    pending.diff.to_disable.len()
+                                                ))
+                                                .size(11.0)
+                                                .strong()
+                                                .color(AMBER),
+                                            );
+                                            for id in &pending.diff.to_disable {
+                                                ui.label(
+                                                    RichText::new(format!("  − {id}"))
+                                                        .size(12.0)
+                                                        .color(TEXT_SECONDARY),
+                                                );
+                                            }
+                                        }
+                                    });
+                            });
+
+                        ui.add_space(14.0);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            if ios_button(
+                                ui,
+                                &mut self.springs,
+                                "lan_modal_sync",
+                                "Download & Sync",
+                                ButtonTone::PrimaryPill,
+                                Vec2::new(146.0, 32.0),
+                                !busy,
+                            )
+                            .clicked()
+                            {
+                                accept = true;
+                            }
+                            if ios_button(
+                                ui,
+                                &mut self.springs,
+                                "lan_modal_skip",
+                                "Not Now",
+                                ButtonTone::ChipSoft,
+                                Vec2::new(94.0, 32.0),
+                                true,
+                            )
+                            .clicked()
+                            {
+                                dismiss = true;
+                            }
+                        });
+                    });
+            });
+
+        if accept {
+            self.spawn_apply_lan_sync(ctx.clone(), pending);
+        } else if dismiss {
+            self.dismissed_lan_hosts
+                .insert((pending.host_ip, pending.manifest.fingerprint));
+            if let Ok(mut g) = self.shared.lock() {
+                g.pending_lan_sync = None;
+            }
+        }
+    }
+
     // ── Mods Tab ────────────────────────────────────────────────────────────
 
-    fn ui_mods_tab(&mut self, ui: &mut egui::Ui) {
+    fn ui_mods_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, busy: bool) {
         let mut do_add = false;
         let mut do_open = false;
         let mut do_ref = false;
@@ -1666,7 +2073,7 @@ impl HorizonOfflineApp {
         page_header(
             ui,
             "Your mods",
-            "Toggle installed Horizon .hmod packages or add new ones to your game folder.",
+            "Toggle installed Horizon .hmod packages, share mods on LAN, or sync with a LAN host.",
             CTA_PILL_SIZE.x + ROW_CHIP_SIZE.x + 42.0,
             |ui| {
                 if ios_button(ui, &mut self.springs, "mods_add", "+ Add .hmod", ButtonTone::PrimaryPill, CTA_PILL_SIZE, true).clicked() {
@@ -1683,7 +2090,150 @@ impl HorizonOfflineApp {
                 }
             },
         );
-        ui.add_space(12.0);
+        ui.add_space(10.0);
+
+        // ── LAN Mod Sync Card (Share as Host / Sync from Host IP / Auto-Discovered Hosts) ──
+        let (lan_ip, lan_notice, lan_probing) = self
+            .shared
+            .lock()
+            .map(|g| (g.lan_ip.clone(), g.lan_sync_notice.clone(), g.lan_probing))
+            .unwrap_or((None, None, false));
+        let discovered: Vec<DiscoveredHost> = self
+            .discovered_lan_hosts
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+
+        let mut want_host_toggle: Option<bool> = None;
+        let mut check_host: Option<(String, u16)> = None;
+
+        grouped_card().show(ui, |ui| {
+            // Row 1: Share Mods on LAN switch
+            ui.add_space(5.0);
+            let mut is_sharing = self.lan_host.is_some();
+            let enabled_hmod_count = self
+                .mods
+                .iter()
+                .filter(|m| m.enabled && m.kind != "native")
+                .count();
+            let row = SplitRow::new(ui, 28.0, 52.0);
+            row.left(ui, |ui, left_w| {
+                status_dot(ui, if is_sharing { GREEN } else { TEXT_TERTIARY });
+                left_label(ui, 132.0, RichText::new("Share Mods on LAN").size(12.5).strong().color(TEXT_PRIMARY));
+                let detail = if let Some(host) = &self.lan_host {
+                    let ip_txt = lan_ip.as_deref().unwrap_or("LAN");
+                    format!("Sharing {enabled_hmod_count} enabled .hmod(s) on {ip_txt}:{}", host.port)
+                } else {
+                    "Allow joining PCs on your Wi-Fi to auto-download your enabled mods".to_owned()
+                };
+                left_label(
+                    ui,
+                    (left_w - 150.0).max(50.0),
+                    RichText::new(detail).size(11.8).color(TEXT_SECONDARY),
+                );
+            });
+            row.right(ui, |ui| {
+                if ios_toggle(ui, &mut self.springs, "lan_share_mods_sw", &mut is_sharing) {
+                    want_host_toggle = Some(is_sharing);
+                }
+            });
+            ui.add_space(5.0);
+            hairline_divider(ui);
+
+            // Row 2: Connect / Sync from Host IP
+            ui.add_space(5.0);
+            let row2 = SplitRow::new(ui, 30.0, 96.0);
+            row2.left(ui, |ui, left_w| {
+                left_label(ui, 132.0, RichText::new("Sync from Host IP").size(12.5).color(TEXT_SECONDARY));
+                let input_w = (left_w - 144.0).clamp(100.0, 220.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.lan_host_ip_input)
+                        .margin(Margin::symmetric(10, 6))
+                        .desired_width(input_w)
+                        .hint_text("e.g. 192.168.100.49"),
+                );
+            });
+            row2.right(ui, |ui| {
+                let can_check = !busy && !lan_probing && !self.lan_host_ip_input.trim().is_empty();
+                let lbl = if lan_probing { "Checking..." } else { "Check LAN" };
+                if ios_button(
+                    ui,
+                    &mut self.springs,
+                    "lan_check_btn",
+                    lbl,
+                    ButtonTone::Chip,
+                    Vec2::new(92.0, 26.0),
+                    can_check,
+                )
+                .clicked()
+                {
+                    check_host = Some((self.lan_host_ip_input.trim().to_owned(), LAN_SYNC_PORT));
+                }
+            });
+            ui.add_space(5.0);
+
+            // Discovered LAN hosts on the local network (when not hosting)
+            if self.lan_host.is_none() && !discovered.is_empty() {
+                for (idx, h) in discovered.iter().enumerate() {
+                    hairline_divider(ui);
+                    ui.add_space(5.0);
+                    let row_h = SplitRow::new(ui, 26.0, 96.0);
+                    row_h.left(ui, |ui, left_w| {
+                        status_dot(ui, ACCENT);
+                        left_label(
+                            ui,
+                            (left_w - 18.0).max(80.0),
+                            RichText::new(format!(
+                                "LAN host found: {} ({}) · {} mod(s)",
+                                h.host_name, h.ip, h.mods_count
+                            ))
+                            .size(12.0)
+                            .color(TEXT_PRIMARY),
+                        );
+                    });
+                    row_h.right(ui, |ui| {
+                        if ios_button(
+                            ui,
+                            &mut self.springs,
+                            ("lan_disc_sync", idx),
+                            "Sync Mods",
+                            ButtonTone::Chip,
+                            Vec2::new(92.0, 26.0),
+                            !busy && !lan_probing,
+                        )
+                        .clicked()
+                        {
+                            check_host = Some((h.ip.clone(), h.port));
+                        }
+                    });
+                    ui.add_space(5.0);
+                }
+            }
+        });
+
+        if let Some((msg, is_err)) = lan_notice {
+            ui.add_space(8.0);
+            let accent = if is_err { RED } else { GREEN };
+            egui::Frame::new()
+                .fill(blend_over(CANVAS, accent, 0.12))
+                .stroke(Stroke::new(1.0_f32, blend_over(CANVAS, accent, 0.35)))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(12, 6))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        status_dot(ui, accent);
+                        ui.add(egui::Label::new(RichText::new(msg).size(12.0).color(TEXT_PRIMARY)).wrap());
+                    });
+                });
+        }
+
+        if let Some(enable) = want_host_toggle {
+            self.toggle_lan_mod_hosting(enable);
+        }
+        if let Some((ip, port)) = check_host {
+            self.spawn_check_lan_host(ctx.clone(), ip, port, true);
+        }
+        ui.add_space(10.0);
 
         if do_open {
             let dir = PathBuf::from(&self.settings.game_dir).join("horizon-mods");
@@ -2226,9 +2776,12 @@ impl eframe::App for HorizonOfflineApp {
                 Tab::Versions => self.ui_versions_tab(ui, ctx, busy),
                 Tab::Skins => self.ui_skins_tab(ui, ctx),
                 Tab::Packs => self.ui_packs_tab(ui),
-                Tab::Mods => self.ui_mods_tab(ui),
+                Tab::Mods => self.ui_mods_tab(ui, ctx, busy),
                 Tab::Settings => self.ui_settings_tab(ui),
             });
+
+        self.check_discovered_lan_hosts(ctx, busy);
+        self.ui_lan_sync_modal(ctx, busy);
     }
 }
 
