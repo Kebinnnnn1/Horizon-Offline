@@ -1395,6 +1395,7 @@ pub fn launch_horizon_client(
     extra_args: &str,
     skin_path: Option<&Path>,
     skin_slim: bool,
+    api_discovery_url: Option<&str>,
 ) -> Result<(), String> {
     let clean = ensure_offline_player_name(game_dir, username)?;
     let args = build_launch_args(
@@ -1414,6 +1415,11 @@ pub fn launch_horizon_client(
         cmd.env("HORIZON_OFFLINE_SKIN", skin);
         cmd.env("HORIZON_OFFLINE_SKIN_MODEL", if skin_slim { "slim" } else { "classic" });
     }
+    if let Some(disc) = api_discovery_url
+        && !disc.trim().is_empty()
+    {
+        cmd.env("HORIZON_API_DISCOVERY", disc.trim());
+    }
     if let Some(parent) = build.client_exe.parent() {
         cmd.current_dir(parent);
     }
@@ -1425,6 +1431,50 @@ pub fn launch_horizon_client(
     cmd.spawn()
         .map_err(|e| format!("Failed to start {}: {e}", build.client_exe.display()))?;
     Ok(())
+}
+
+/// Removes all locally installed Horizon engine folders (`%APPDATA%\horizon-offline\engine`,
+/// bundled `{app}\horizon` if writable, and `%APPDATA%\horizon-launcher\versions\*`) so the user
+/// can start fresh or reclaim disk space. Never touches world saves, mods, or skins.
+pub fn delete_all_engines(app_dir: &Path) -> Result<usize, String> {
+    let mut removed = 0usize;
+    let mut errors = Vec::new();
+
+    let mut targets: Vec<PathBuf> = vec![default_engine_dir()];
+    let bundled = app_dir.join("horizon");
+    if bundled.is_dir() && bundled.join("horizon-client.exe").is_file() {
+        targets.push(bundled);
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let versions_dir = PathBuf::from(appdata)
+            .join("horizon-launcher")
+            .join("versions");
+        if let Ok(rd) = fs::read_dir(&versions_dir) {
+            for entry in rd.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    targets.push(p);
+                }
+            }
+        }
+    }
+
+    for dir in targets {
+        if !dir.is_dir() {
+            continue;
+        }
+        match fs::remove_dir_all(&dir) {
+            Ok(()) => removed += 1,
+            Err(err) => errors.push(format!("{}: {err}", dir.display())),
+        }
+    }
+    if removed == 0 && !errors.is_empty() {
+        return Err(format!(
+            "Could not delete engines (close Horizon first): {}",
+            errors.join("; ")
+        ));
+    }
+    Ok(removed)
 }
 
 #[allow(clippy::too_many_arguments)]

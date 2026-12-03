@@ -19,8 +19,8 @@ use horizon::{
     HorizonBuild, LauncherSettings, ModInfo, PINNED_MC_VERSION, ResourcePackInfo, ShaderPackInfo,
     SkinEntry, check_lan_firewall_ready, closest_existing_dir, configure_lan_firewall,
     decode_valid_skin_png, default_engine_dir, default_java_runtime_dir, default_resources_dir,
-    default_skins_dir, detect_java_home, detect_lan_ipv4, discover_horizon_builds,
-    download_horizon_engine, exe_dir, format_size_short, has_prepared_resources,
+    default_skins_dir, delete_all_engines, detect_java_home, detect_lan_ipv4,
+    discover_horizon_builds, download_horizon_engine, exe_dir, format_size_short, has_prepared_resources,
     import_resource_pack, import_shader_pack, import_skin_png, launch_horizon_client,
     load_settings, open_folder_in_explorer, read_research_lock_pin, redact_endpoints,
     run_horizon_prepare, save_settings, scan_installed_mods, scan_resource_packs,
@@ -29,8 +29,8 @@ use horizon::{
 };
 use lan_sync::{
     DiscoveredHost, LAN_SYNC_PORT, LanModHost, LanModManifest, ModSyncDiff, apply_mod_sync,
-    compute_enabled_hmod_manifest, compute_sync_diff, fetch_host_manifest,
-    spawn_lan_discovery_listener,
+    compute_enabled_hmod_manifest, compute_sync_diff, fetch_host_manifest, register_lan_skin,
+    spawn_lan_discovery_listener, upload_skin_to_lan_host,
 };
 use mojang::{
     DEFAULT_JAVA_COMPONENT, DownloadOptions, VersionManifest, download_java_runtime,
@@ -148,6 +148,8 @@ struct HorizonOfflineApp {
     lan_host_ip_input: String,
     dismissed_lan_hosts: HashSet<(String, String)>,
     auto_probed_lan_hosts: HashSet<(String, String)>,
+    confirm_delete_engines: bool,
+    settings_notice: Option<(String, bool)>,
     version_filter: VersionFilter,
     version_search: String,
     show_logs: bool,
@@ -199,6 +201,8 @@ impl HorizonOfflineApp {
             lan_host_ip_input: String::new(),
             dismissed_lan_hosts: HashSet::new(),
             auto_probed_lan_hosts: HashSet::new(),
+            confirm_delete_engines: false,
+            settings_notice: None,
             version_filter: VersionFilter::Release,
             version_search: String::new(),
             show_logs: false,
@@ -680,6 +684,77 @@ impl HorizonOfflineApp {
         let game_dir = PathBuf::from(&self.settings.game_dir);
         let skin = (!self.settings.skin_path.trim().is_empty())
             .then(|| PathBuf::from(self.settings.skin_path.trim()));
+
+        // Wire LAN Multiplayer Skin Sync (`HORIZON_API_DISCOVERY` + skin registration/upload)
+        let mut api_discovery_url: Option<String> = None;
+        if let Some(host) = &self.lan_host {
+            let ip = self
+                .shared
+                .lock()
+                .ok()
+                .and_then(|g| g.lan_ip.clone())
+                .or_else(detect_lan_ipv4)
+                .unwrap_or_else(|| "127.0.0.1".to_owned());
+            let authority = format!("{ip}:{}", host.port);
+            if let Some(skin_p) = skin.as_deref()
+                && let Ok(bytes) = std::fs::read(skin_p)
+            {
+                match register_lan_skin(
+                    &game_dir,
+                    &authority,
+                    &self.settings.username,
+                    &bytes,
+                    self.settings.skin_slim,
+                ) {
+                    Ok(_) => Self::push_log(&self.shared, "[OK] Registered host custom skin for LAN multiplayer."),
+                    Err(e) => Self::push_log(&self.shared, format!("[WARN] Host LAN skin register: {e}")),
+                }
+            }
+            api_discovery_url = Some(format!("http://{authority}/discovery.json"));
+        } else {
+            let remote_host = self
+                .discovered_lan_hosts
+                .lock()
+                .ok()
+                .and_then(|g| g.first().map(|h| (h.ip.clone(), h.port)))
+                .or_else(|| {
+                    let ip = self.lan_host_ip_input.trim();
+                    if !ip.is_empty() {
+                        Some((ip.split(':').next().unwrap_or("").trim().to_owned(), LAN_SYNC_PORT))
+                    } else {
+                        let srv = self.settings.server_address.trim();
+                        (!srv.is_empty()).then(|| {
+                            (srv.split(':').next().unwrap_or("").trim().to_owned(), LAN_SYNC_PORT)
+                        })
+                    }
+                });
+            if let Some((rip, rport)) = remote_host
+                && !rip.is_empty()
+            {
+                if let Some(skin_p) = skin.as_deref()
+                    && skin_p.is_file()
+                {
+                    match upload_skin_to_lan_host(
+                        &rip,
+                        rport,
+                        &self.settings.username,
+                        skin_p,
+                        self.settings.skin_slim,
+                    ) {
+                        Ok(()) => Self::push_log(
+                            &self.shared,
+                            format!("[OK] Uploaded custom skin to LAN host {rip}."),
+                        ),
+                        Err(e) => Self::push_log(
+                            &self.shared,
+                            format!("[WARN] Could not upload skin to LAN host: {e}"),
+                        ),
+                    }
+                }
+                api_discovery_url = Some(format!("http://{rip}:{rport}/discovery.json"));
+            }
+        }
+
         match launch_horizon_client(
             &build,
             &game_dir,
@@ -690,6 +765,7 @@ impl HorizonOfflineApp {
             &self.settings.extra_args,
             skin.as_deref(),
             self.settings.skin_slim,
+            api_discovery_url.as_deref(),
         ) {
             Ok(()) => {
                 let name = horizon::sanitize_username(&self.settings.username);
@@ -2170,16 +2246,16 @@ impl HorizonOfflineApp {
             let row = SplitRow::new(ui, 28.0, 52.0);
             row.left(ui, |ui, left_w| {
                 status_dot(ui, if is_sharing { GREEN } else { TEXT_TERTIARY });
-                left_label(ui, 132.0, RichText::new("Share Mods on LAN").size(12.5).strong().color(TEXT_PRIMARY));
+                left_label(ui, 138.0, RichText::new("Share Mods & Skins").size(12.5).strong().color(TEXT_PRIMARY));
                 let detail = if let Some(host) = &self.lan_host {
                     let ip_txt = lan_ip.as_deref().unwrap_or("LAN");
-                    format!("Sharing {enabled_hmod_count} enabled .hmod(s) on {ip_txt}:{}", host.port)
+                    format!("Sharing {enabled_hmod_count} .hmod(s) + LAN skins on {ip_txt}:{}", host.port)
                 } else {
-                    "Allow joining PCs on your Wi-Fi to auto-download your enabled mods".to_owned()
+                    "Let joining PCs auto-download your enabled mods & see custom skins".to_owned()
                 };
                 left_label(
                     ui,
-                    (left_w - 150.0).max(50.0),
+                    (left_w - 156.0).max(50.0),
                     RichText::new(detail).size(11.8).color(TEXT_SECONDARY),
                 );
             });
@@ -2450,6 +2526,108 @@ impl HorizonOfflineApp {
                     });
                     ui.add_space(5.0);
                 });
+
+                ui.add_space(12.0);
+                section_caption(ui, "Maintenance");
+                let mut do_delete_engines = false;
+                grouped_card().show(ui, |ui| {
+                    ui.add_space(5.0);
+                    let right_w = if self.confirm_delete_engines {
+                        ROW_CHIP_SIZE.x * 2.0 + 16.0
+                    } else {
+                        126.0
+                    };
+                    let row = SplitRow::new(ui, 30.0, right_w);
+                    row.left(ui, |ui, left_w| {
+                        left_label(ui, label_w, RichText::new("Horizon engines").size(12.5).color(TEXT_SECONDARY));
+                        left_label(
+                            ui,
+                            (left_w - label_w - 10.0).max(60.0),
+                            RichText::new("Delete all downloaded & cached engine builds (keeps worlds, mods & skins)")
+                                .size(11.8)
+                                .color(TEXT_TERTIARY),
+                        );
+                    });
+                    row.right(ui, |ui| {
+                        if self.confirm_delete_engines {
+                            if ios_button(
+                                ui,
+                                &mut self.springs,
+                                "settings_del_eng_confirm",
+                                "Confirm",
+                                ButtonTone::Danger,
+                                Vec2::new(82.0, 26.0),
+                                true,
+                            )
+                            .clicked()
+                            {
+                                do_delete_engines = true;
+                            }
+                            if ios_button(
+                                ui,
+                                &mut self.springs,
+                                "settings_del_eng_cancel",
+                                "Cancel",
+                                ButtonTone::ChipSoft,
+                                ROW_CHIP_SIZE,
+                                true,
+                            )
+                            .clicked()
+                            {
+                                self.confirm_delete_engines = false;
+                            }
+                        } else if ios_button(
+                            ui,
+                            &mut self.springs,
+                            "settings_del_eng",
+                            "Delete All Engines",
+                            ButtonTone::Danger,
+                            Vec2::new(124.0, 26.0),
+                            !self.builds.is_empty(),
+                        )
+                        .clicked()
+                        {
+                            self.confirm_delete_engines = true;
+                        }
+                    });
+                    ui.add_space(5.0);
+                });
+
+                if do_delete_engines {
+                    self.confirm_delete_engines = false;
+                    match delete_all_engines(&exe_dir()) {
+                        Ok(n) => {
+                            self.settings.horizon_dir.clear();
+                            self.save_current_settings();
+                            self.refresh_builds();
+                            let msg = format!("Deleted {n} Horizon engine build(s). Click Download Engine on Play to install fresh.");
+                            self.settings_notice = Some((msg.clone(), false));
+                            Self::push_log(&self.shared, format!("[OK] {msg}"));
+                            Self::set_status(&self.shared, format!("Deleted {n} engine build(s)"), None);
+                        }
+                        Err(err) => {
+                            self.settings_notice = Some((err.clone(), true));
+                            Self::push_log(&self.shared, format!("[ERROR] {err}"));
+                            Self::set_status(&self.shared, err, None);
+                        }
+                    }
+                }
+
+                if let Some((msg, is_err)) = &self.settings_notice {
+                    ui.add_space(8.0);
+                    let accent = if *is_err { RED } else { GREEN };
+                    egui::Frame::new()
+                        .fill(blend_over(CANVAS, accent, 0.12))
+                        .stroke(Stroke::new(1.0_f32, blend_over(CANVAS, accent, 0.35)))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(12, 6))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                status_dot(ui, accent);
+                                ui.add(egui::Label::new(RichText::new(msg).size(12.0).color(TEXT_PRIMARY)).wrap());
+                            });
+                        });
+                }
                 ui.add_space(8.0);
             });
     }
