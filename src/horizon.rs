@@ -10,8 +10,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const PINNED_MC_VERSION: &str = "26.3";
-pub const DEFAULT_ENGINE_URL: &str =
-    "https://horizonofflinefiles.blob.core.windows.net/releases/horizon-engine-windows-x64.zip";
+pub const DEFAULT_ENGINE_URL: &str = match option_env!("HORIZON_ENGINE_URL") {
+    Some(v) => v,
+    None => "",
+};
 pub const DEFAULT_JAVA_RUNTIME_URL: &str = crate::mojang::JAVA_RUNTIMES_URL;
 
 #[derive(Clone, Debug)]
@@ -456,17 +458,25 @@ pub fn redact_endpoints(text: &str) -> String {
     }
 
     // Also scrub bare hostnames if a DNS/TLS error omits the scheme
-    for (needle, repl) in [
-        ("horizonofflinefiles.blob.core.windows.net", "[engine-host]"),
+    let mut dynamic_hosts: Vec<(&str, &str)> = vec![
         ("piston-meta.mojang.com", "[mojang-cdn]"),
         ("piston-data.mojang.com", "[mojang-cdn]"),
         ("libraries.minecraft.net", "[mojang-cdn]"),
         ("resources.download.minecraft.net", "[mojang-cdn]"),
-    ] {
-        if out.to_ascii_lowercase().contains(needle) {
+    ];
+    let compiled_host = DEFAULT_ENGINE_URL
+        .split_once("://")
+        .map(|(_, r)| r.split('/').next().unwrap_or(""))
+        .filter(|h| !h.is_empty());
+    if let Some(host) = compiled_host {
+        dynamic_hosts.push((host, "[engine-host]"));
+    }
+    for (needle, repl) in dynamic_hosts {
+        let needle_lower = needle.to_ascii_lowercase();
+        if out.to_ascii_lowercase().contains(&needle_lower) {
             let mut scrubbed = String::with_capacity(out.len());
             let mut rem = out.as_str();
-            while let Some(pos) = rem.to_ascii_lowercase().find(needle) {
+            while let Some(pos) = rem.to_ascii_lowercase().find(&needle_lower) {
                 scrubbed.push_str(&rem[..pos]);
                 scrubbed.push_str(repl);
                 rem = &rem[pos + needle.len()..];
@@ -474,6 +484,15 @@ pub fn redact_endpoints(text: &str) -> String {
             scrubbed.push_str(rem);
             out = scrubbed;
         }
+    }
+    // Scrub any remaining *.blob.core.windows.net bare hostnames
+    while let Some(suffix_pos) = out.to_ascii_lowercase().find(".blob.core.windows.net") {
+        let start = out[..suffix_pos]
+            .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '.'))
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        let end = suffix_pos + ".blob.core.windows.net".len();
+        out.replace_range(start..end, "[engine-host]");
     }
     out
 }
@@ -1726,10 +1745,10 @@ mod tests {
 
     #[test]
     fn redact_endpoints_hides_urls_and_hosts() {
-        let azure = "GET https://horizonofflinefiles.blob.core.windows.net/releases/horizon-engine-windows-x64.zip failed";
+        let azure = "GET https://storageacct.blob.core.windows.net/releases/horizon-engine-windows-x64.zip failed";
         assert_eq!(redact_endpoints(azure), "GET [engine-host] failed");
 
-        let bare = "dns lookup failed for horizonofflinefiles.blob.core.windows.net:443";
+        let bare = "dns lookup failed for storageacct.blob.core.windows.net:443";
         assert_eq!(redact_endpoints(bare), "dns lookup failed for [engine-host]:443");
 
         let mojang = "Fetching (https://piston-meta.mojang.com/mc/game/version_manifest_v2.json)";

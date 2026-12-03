@@ -25,12 +25,9 @@ Native **Rust** offline launcher and all-in-one Windows **Inno Setup 6** install
 ## Building Locally
 
 ```powershell
-# Run tests, compile native Rust HorizonOffline.exe, stage your local Horizon engine
-# into dist\horizon-engine-windows-x64.zip, and build the Inno Setup installer (if ISCC is installed)
-powershell -ExecutionPolicy Bypass -File .\package-installer.ps1 -Version 0.8.0
+cargo test
+cargo build --release
 ```
-
-Pass `-HorizonEngineDir "C:\path\to\horizon-version"` if your Horizon binaries are in a custom directory.
 
 ---
 
@@ -43,9 +40,8 @@ src/horizon.rs                  # Engine discovery, offline launch, skins, packs
 src/mojang.rs                   # Official vanilla version, library, asset & Java runtime sync
 build.rs                        # Windows executable icon & version metadata embedding
 installer/Horizon-Offline.iss   # Inno Setup 6 Windows installer (supports /DPayloadDir)
-package-installer.ps1           # Local build + engine packager
 .github/workflows/release.yml   # Automated test, build & Inno Setup release workflow
-scripts/                        # Standalone PowerShell helpers (fetch, setup, SDK, launch, LAN firewall)
+scripts/allow-lan-firewall.ps1  # Windows Defender Firewall LAN rules helper (TCP + UDP 4445)
 ```
 
 ## License

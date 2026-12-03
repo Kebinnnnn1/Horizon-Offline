@@ -1,4 +1,5 @@
 fn main() {
+    println!("cargo:rerun-if-env-changed=HORIZON_ENGINE_URL");
     #[cfg(target_os = "windows")]
     {
         println!("cargo:rerun-if-changed=assets/horizon.ico");

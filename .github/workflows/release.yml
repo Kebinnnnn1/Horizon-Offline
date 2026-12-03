@@ -63,7 +63,7 @@ jobs:
         shell: pwsh
         run: |
           $errors = @()
-          foreach ($file in Get-ChildItem "scripts\*.ps1", "package-installer.ps1") {
+          foreach ($file in Get-ChildItem "scripts\*.ps1") {
             $parseErrors = $null
             [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$parseErrors) | Out-Null
             if ($parseErrors -and $parseErrors.Count -gt 0) {
@@ -77,7 +77,15 @@ jobs:
 
       - name: Build native Rust HorizonOffline.exe
         shell: pwsh
+        env:
+          INPUT_ENGINE_URL: ${{ inputs.engine_url }}
+          SECRET_ENGINE_URL: ${{ secrets.HORIZON_ENGINE_URL }}
+          VAR_ENGINE_URL: ${{ vars.HORIZON_ENGINE_URL }}
         run: |
+          $url = if ($env:INPUT_ENGINE_URL) { $env:INPUT_ENGINE_URL } elseif ($env:SECRET_ENGINE_URL) { $env:SECRET_ENGINE_URL } else { $env:VAR_ENGINE_URL }
+          if ($url) {
+            $env:HORIZON_ENGINE_URL = $url
+          }
           cargo build --release
           if (-not (Test-Path "target\release\HorizonOffline.exe")) {
             throw "target\release\HorizonOffline.exe was not built."
@@ -88,18 +96,19 @@ jobs:
         shell: pwsh
         env:
           INPUT_ENGINE_URL: ${{ inputs.engine_url }}
+          SECRET_ENGINE_URL: ${{ secrets.HORIZON_ENGINE_URL }}
           VAR_ENGINE_URL: ${{ vars.HORIZON_ENGINE_URL }}
         run: |
-          $url = if ($env:INPUT_ENGINE_URL) { $env:INPUT_ENGINE_URL } else { $env:VAR_ENGINE_URL }
+          $url = if ($env:INPUT_ENGINE_URL) { $env:INPUT_ENGINE_URL } elseif ($env:SECRET_ENGINE_URL) { $env:SECRET_ENGINE_URL } else { $env:VAR_ENGINE_URL }
           if (-not $url) {
-            Write-Host "No HORIZON_ENGINE_URL configured; building standalone launcher installer."
+            Write-Host "No engine bundle configured; building standalone launcher installer."
             "bundled=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
             return
           }
           $zip = "installer\horizon-engine.zip"
           $dest = "installer\payload\horizon"
           New-Item -ItemType Directory -Force -Path $dest | Out-Null
-          Write-Host "Downloading Horizon engine archive from $url ..."
+          Write-Host "Downloading Horizon engine archive..."
           Invoke-WebRequest -Uri $url -OutFile $zip
           Expand-Archive -Force -Path $zip -DestinationPath $dest
           Remove-Item -Force $zip

@@ -56,10 +56,6 @@ Name: "lanfirewall"; Description: "Allow Horizon LAN multiplayer in Windows &Fir
 [Files]
 Source: "{#LauncherExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\horizon.ico"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\scripts\fetch-minecraft.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
-Source: "..\scripts\setup-offline.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
-Source: "..\scripts\build-local-sdk.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
-Source: "..\scripts\launch-offline.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "..\scripts\allow-lan-firewall.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion

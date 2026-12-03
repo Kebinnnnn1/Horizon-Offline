@@ -10,6 +10,7 @@ installer/payload/
 *.zip
 *.tar.xz
 
-# Local environment / OS artifacts
+# Local packaging helper & environment / OS artifacts
+package-installer.ps1
 .DS_Store
 Thumbs.db
