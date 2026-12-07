@@ -9,7 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -99,7 +99,7 @@ pub fn fetch_manifest() -> Result<VersionManifest, String> {
 pub fn sha1_hex(path: &Path) -> Result<String, String> {
     let mut file = File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
     let mut hasher = Sha1::new();
-    let mut buf = [0u8; 65_536];
+    let mut buf = vec![0u8; 256 * 1024];
     loop {
         let n = file
             .read(&mut buf)
@@ -180,8 +180,9 @@ pub fn download_verified_file(
                 .call()
                 .map_err(|e| format!("GET {}: {e}", item.url))?;
             let mut reader = resp.into_reader();
-            let mut file =
+            let raw_file =
                 File::create(&tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?;
+            let mut file = BufWriter::with_capacity(256 * 1024, raw_file);
             let mut hasher = Sha1::new();
             let mut buf = [0u8; 65_536];
             loop {
@@ -200,6 +201,8 @@ pub fn download_verified_file(
                     hasher.update(&buf[..n]);
                 }
             }
+            file.flush()
+                .map_err(|e| format!("flush {}: {e}", tmp.display()))?;
             drop(file);
 
             if !expected.is_empty() {
@@ -461,62 +464,52 @@ fn run_batch(
         return Ok(());
     }
 
-    let mut pending = Vec::new();
-    let mut skipped = 0usize;
-    for item in items {
-        if cancel.load(Ordering::Relaxed) {
-            return Err("Cancelled".to_owned());
-        }
-        if is_file_verified(&item.dest, &item.sha1, item.size) {
-            skipped += 1;
-        } else {
-            pending.push(item.clone());
-        }
-    }
-
     let total = items.len();
-    on_progress(&format!("{label}: {skipped}/{total}"), skipped, total);
-    if pending.is_empty() {
-        on_log(&format!("[OK] {label}: all {total} files already verified."));
-        return Ok(());
-    }
-    on_log(&format!(
-        "Downloading {} {label} file(s) ({skipped} cached)...",
-        pending.len()
-    ));
+    on_progress(&format!("{label}: 0/{total}"), 0, total);
 
     let next_idx = AtomicUsize::new(0);
-    let completed = AtomicUsize::new(skipped);
+    let completed = AtomicUsize::new(0);
     let downloaded = AtomicUsize::new(0);
+    let cached = AtomicUsize::new(0);
     let errors: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    let worker_count = jobs.clamp(1, 24).min(pending.len());
+    let worker_count = jobs.clamp(1, 24).min(total);
+    let progress_stride = (total / 80).clamp(1, 32);
 
     std::thread::scope(|scope| {
         for _ in 0..worker_count {
             scope.spawn(|| {
-                let agent = http_agent();
+                let mut agent: Option<ureq::Agent> = None;
                 loop {
                     if cancel.load(Ordering::Relaxed) {
                         break;
                     }
                     let idx = next_idx.fetch_add(1, Ordering::Relaxed);
-                    let Some(item) = pending.get(idx) else {
+                    let Some(item) = items.get(idx) else {
                         break;
                     };
-                    match download_verified_file(&agent, item, cancel) {
-                        Ok(true) => {
-                            downloaded.fetch_add(1, Ordering::Relaxed);
-                        }
-                        Ok(false) => {}
-                        Err(err) if err == "Cancelled" => break,
-                        Err(err) => {
-                            if let Ok(mut guard) = errors.lock() {
-                                guard.push(err);
+                    if is_file_verified(&item.dest, &item.sha1, item.size) {
+                        cached.fetch_add(1, Ordering::Relaxed);
+                    } else {
+                        let ag = agent.get_or_insert_with(http_agent);
+                        match download_verified_file(ag, item, cancel) {
+                            Ok(true) => {
+                                downloaded.fetch_add(1, Ordering::Relaxed);
+                            }
+                            Ok(false) => {
+                                cached.fetch_add(1, Ordering::Relaxed);
+                            }
+                            Err(err) if err == "Cancelled" => break,
+                            Err(err) => {
+                                if let Ok(mut guard) = errors.lock() {
+                                    guard.push(err);
+                                }
                             }
                         }
                     }
                     let done = completed.fetch_add(1, Ordering::Relaxed) + 1;
-                    on_progress(&format!("{label}: {done}/{total}"), done, total);
+                    if done == total || done.is_multiple_of(progress_stride) {
+                        on_progress(&format!("{label}: {done}/{total}"), done, total);
+                    }
                 }
             });
         }
@@ -531,10 +524,13 @@ fn run_batch(
         return Err(format!("{} {label} download(s) failed:\n  {preview}", errs.len()));
     }
 
-    on_log(&format!(
-        "[OK] {label}: downloaded {}, cached {skipped}.",
-        downloaded.load(Ordering::Relaxed)
-    ));
+    let dl_n = downloaded.load(Ordering::Relaxed);
+    let cache_n = cached.load(Ordering::Relaxed);
+    if dl_n == 0 {
+        on_log(&format!("[OK] {label}: all {total} files already verified."));
+    } else {
+        on_log(&format!("[OK] {label}: downloaded {dl_n}, cached {cache_n}."));
+    }
     Ok(())
 }
 
@@ -1066,7 +1062,8 @@ pub fn download_java_runtime(
     let resp = agent.get(url).call().map_err(|e| format!("GET {url}: {e}"))?;
     let total_bytes = resp.header("Content-Length").and_then(|v| v.parse::<u64>().ok());
     let mut reader = resp.into_reader();
-    let mut out = File::create(&zip_path).map_err(|e| format!("create temp zip: {e}"))?;
+    let raw_out = File::create(&zip_path).map_err(|e| format!("create temp zip: {e}"))?;
+    let mut out = BufWriter::with_capacity(256 * 1024, raw_out);
     let mut buf = [0u8; 65_536];
     let mut downloaded: u64 = 0;
     loop {
@@ -1088,6 +1085,7 @@ pub fn download_java_runtime(
             on_progress("Downloading Java archive", pct, 100);
         }
     }
+    out.flush().map_err(|e| format!("flush zip: {e}"))?;
     drop(out);
 
     on_log("Extracting Java archive...");
@@ -1110,8 +1108,10 @@ pub fn download_java_runtime(
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
             }
-            let mut dst = File::create(&target).map_err(|e| format!("create {}: {e}", target.display()))?;
+            let raw_dst = File::create(&target).map_err(|e| format!("create {}: {e}", target.display()))?;
+            let mut dst = BufWriter::with_capacity(256 * 1024, raw_dst);
             std::io::copy(&mut entry, &mut dst).map_err(|e| format!("extract {}: {e}", target.display()))?;
+            dst.flush().map_err(|e| format!("flush {}: {e}", target.display()))?;
             #[cfg(unix)]
             if let Some(mode) = entry.unix_mode() {
                 use std::os::unix::fs::PermissionsExt;

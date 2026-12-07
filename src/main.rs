@@ -23,9 +23,10 @@ use horizon::{
     detect_java_home, detect_lan_ipv4, discover_horizon_builds, download_horizon_engine, exe_dir,
     format_size_short, has_prepared_resources, import_resource_pack, import_shader_pack,
     import_skin_png, launch_horizon_client, load_settings, materialize_mod_content_junctions,
-    open_folder_in_explorer, read_latest_crash_summary, read_research_lock_pin, redact_endpoints, run_horizon_prepare,
-    save_settings, scan_installed_mods, scan_resource_packs, scan_saved_skins, scan_shader_packs,
-    set_mod_enabled, set_picked_shader_pack, set_resource_pack_enabled,
+    open_folder_in_explorer, read_latest_crash_summary, read_research_lock_pin, redact_endpoints,
+    run_horizon_prepare, save_settings, scan_installed_mc_versions, scan_installed_mods,
+    scan_resource_packs, scan_saved_skins, scan_shader_packs, set_mod_enabled,
+    set_picked_shader_pack, set_resource_pack_enabled,
 };
 use lan_sync::{
     DiscoveredHost, LAN_SYNC_PORT, LanModHost, LanModManifest, ModSyncDiff, apply_mod_sync,
@@ -101,7 +102,7 @@ struct SharedWorker {
     status: String,
     progress: f32,
     logs: Vec<String>,
-    manifest: Option<VersionManifest>,
+    manifest: Option<Arc<VersionManifest>>,
     needs_refresh: bool,
     last_prepared_dir: Option<PathBuf>,
     last_java_home: Option<PathBuf>,
@@ -110,6 +111,16 @@ struct SharedWorker {
     pending_lan_sync: Option<PendingLanSync>,
     lan_sync_notice: Option<(String, bool)>,
     lan_probing: bool,
+}
+
+/// Cached disk/environment probes refreshed only on startup, settings save, or worker completion —
+/// eliminates hundreds of per-frame filesystem `stat()` and SHA-256 calls during UI rendering.
+#[derive(Default)]
+struct EnvCache {
+    java_home: Option<PathBuf>,
+    res_dir: Option<PathBuf>,
+    installed_versions: HashSet<String>,
+    local_mod_fingerprint: String,
 }
 
 impl Default for SharedWorker {
@@ -159,6 +170,7 @@ struct HorizonOfflineApp {
     version_filter: VersionFilter,
     version_search: String,
     show_logs: bool,
+    env_cache: EnvCache,
     shared: Arc<Mutex<SharedWorker>>,
     cancel: Arc<AtomicBool>,
     springs: SpringBank,
@@ -215,11 +227,13 @@ impl HorizonOfflineApp {
             version_filter: VersionFilter::Release,
             version_search: String::new(),
             show_logs: false,
+            env_cache: EnvCache::default(),
             shared: Arc::new(Mutex::new(SharedWorker::default())),
             cancel: Arc::new(AtomicBool::new(false)),
             springs: SpringBank::default(),
             logo,
         };
+        app.refresh_env_cache();
         app.sync_skin_preview(&cc.egui_ctx);
         app.spawn_manifest_fetch(cc.egui_ctx.clone(), true);
         app.spawn_lan_probe(cc.egui_ctx.clone());
@@ -336,16 +350,30 @@ impl HorizonOfflineApp {
         });
     }
 
+    fn refresh_env_cache(&mut self) {
+        let mc_dir = PathBuf::from(&self.settings.minecraft_dir);
+        let game_dir = PathBuf::from(&self.settings.game_dir);
+        self.env_cache.java_home = detect_java_home(&self.settings.java_home);
+        self.env_cache.res_dir = self.effective_resources_dir();
+        self.env_cache.installed_versions = scan_installed_mc_versions(&mc_dir);
+        self.env_cache.local_mod_fingerprint =
+            compute_enabled_hmod_manifest(&game_dir, "", LAN_SYNC_PORT).fingerprint;
+    }
+
     fn refresh_builds(&mut self) {
         let prev_exe = self.current_build().map(|b| b.client_exe.clone());
         self.builds = discover_horizon_builds(&self.settings.horizon_dir, &exe_dir());
         self.selected_build = prev_exe
             .and_then(|exe| self.builds.iter().position(|b| b.client_exe == exe))
             .unwrap_or(0);
+        self.env_cache.res_dir = self.effective_resources_dir();
     }
 
     fn refresh_mods(&mut self) {
-        self.mods = scan_installed_mods(&PathBuf::from(&self.settings.game_dir));
+        let game_dir = PathBuf::from(&self.settings.game_dir);
+        self.mods = scan_installed_mods(&game_dir);
+        self.env_cache.local_mod_fingerprint =
+            compute_enabled_hmod_manifest(&game_dir, "", LAN_SYNC_PORT).fingerprint;
     }
 
     fn refresh_packs(&mut self) {
@@ -404,7 +432,7 @@ impl HorizonOfflineApp {
                 Ok(manifest) => {
                     let latest = manifest.latest.release.clone();
                     if let Ok(mut g) = shared.lock() {
-                        g.manifest = Some(manifest);
+                        g.manifest = Some(Arc::new(manifest));
                         if !silent {
                             g.status = format!("Manifest synced ({latest})");
                             g.progress = 1.0;
@@ -467,7 +495,7 @@ impl HorizonOfflineApp {
             let res = download_minecraft_version(
                 &version_id,
                 &out_dir,
-                manifest.as_ref(),
+                manifest.as_deref(),
                 opts,
                 &cancel,
                 &on_progress,
@@ -964,10 +992,10 @@ impl HorizonOfflineApp {
         let has_engine = engine_path.is_some();
         let ver = self.active_mc_version();
         let mc_dir = PathBuf::from(&self.settings.minecraft_dir);
-        let has_mc = mc_dir.join("versions").join(&ver).join(format!("{ver}.jar")).is_file();
-        let java_home = detect_java_home(&self.settings.java_home);
+        let has_mc = self.env_cache.installed_versions.contains(&ver);
+        let java_home = self.env_cache.java_home.clone();
         let has_java = java_home.is_some();
-        let res_dir = self.effective_resources_dir();
+        let res_dir = self.env_cache.res_dir.clone();
         let has_res = res_dir.is_some();
         let game_dir = PathBuf::from(&self.settings.game_dir);
         let ready_to_play = has_engine && has_res;
@@ -1131,6 +1159,7 @@ impl HorizonOfflineApp {
                         .current_build()
                         .map(|b| b.label.clone())
                         .unwrap_or_else(|| "Not installed".to_owned());
+                    let prev_sel = self.selected_build;
                     egui::ComboBox::from_id_salt("horizon_build_combo")
                         .width(combo_w)
                         .selected_text(selected_label)
@@ -1139,6 +1168,9 @@ impl HorizonOfflineApp {
                                 ui.selectable_value(&mut self.selected_build, idx, &b.label);
                             }
                         });
+                    if self.selected_build != prev_sel {
+                        self.env_cache.res_dir = self.effective_resources_dir();
+                    }
                     if icon_refresh_button(ui, &mut self.springs, "refresh_builds_btn", !busy)
                         .on_hover_text("Rescan installed Horizon builds")
                         .clicked()
@@ -1531,6 +1563,7 @@ impl HorizonOfflineApp {
         }
         if do_refresh {
             self.refresh_builds();
+            self.refresh_env_cache();
             self.notify("Rescanned Horizon engines", ACCENT);
         }
         if do_launch {
@@ -1618,7 +1651,6 @@ impl HorizonOfflineApp {
             return;
         };
 
-        let mc_dir = PathBuf::from(&self.settings.minecraft_dir);
         let query = self.version_search.trim().to_ascii_lowercase();
         let mut to_download: Option<String> = None;
 
@@ -1646,11 +1678,7 @@ impl HorizonOfflineApp {
                             if idx > 0 {
                                 hairline_divider(ui);
                             }
-                            let installed = mc_dir
-                                .join("versions")
-                                .join(&v.id)
-                                .join(format!("{}.jar", v.id))
-                                .is_file();
+                            let installed = self.env_cache.installed_versions.contains(&v.id);
                             let date = v.release_time.get(..10).unwrap_or(&v.release_time);
 
                             ui.add_space(5.0);
@@ -2537,8 +2565,7 @@ impl HorizonOfflineApp {
         if hosts.is_empty() {
             return;
         }
-        let game_dir = PathBuf::from(&self.settings.game_dir);
-        let local_fp = compute_enabled_hmod_manifest(&game_dir, "", LAN_SYNC_PORT).fingerprint;
+        let local_fp = self.env_cache.local_mod_fingerprint.as_str();
         for h in hosts {
             let key = (h.ip.clone(), h.fingerprint.clone());
             if h.fingerprint == local_fp
@@ -3077,6 +3104,7 @@ impl HorizonOfflineApp {
             self.refresh_builds();
             self.refresh_mods();
             self.refresh_packs();
+            self.refresh_env_cache();
             self.notify("Settings saved", GREEN);
             Self::set_status(&self.shared, "Settings saved", None);
         }
@@ -3440,24 +3468,32 @@ impl eframe::App for HorizonOfflineApp {
                 let pd = g.last_prepared_dir.take();
                 let jh = g.last_java_home.take();
                 let logs = if want_logs { g.logs.clone() } else { Vec::new() };
-                (g.busy, g.status.clone(), g.progress, logs, nr, pd, jh)
+                let status = if g.busy { g.status.clone() } else { String::new() };
+                (g.busy, status, g.progress, logs, nr, pd, jh)
             } else {
                 (false, String::new(), 0.0, Vec::new(), false, None, None)
             }
         };
 
+        let mut env_dirty = false;
         if let Some(dir) = prepared_dir {
             self.settings.resources_dir = dir.to_string_lossy().into_owned();
             self.save_current_settings();
+            env_dirty = true;
         }
         if let Some(java_dir) = downloaded_java {
             self.settings.java_home = java_dir.to_string_lossy().into_owned();
             self.save_current_settings();
+            env_dirty = true;
         }
         if needs_refresh {
             self.refresh_builds();
             self.refresh_mods();
             self.refresh_packs();
+            env_dirty = true;
+        }
+        if env_dirty {
+            self.refresh_env_cache();
         }
 
         #[cfg(not(target_os = "macos"))]

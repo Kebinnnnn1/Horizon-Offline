@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, BufWriter, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -48,6 +48,8 @@ pub fn read_research_lock_pin(build_root: &Path) -> Option<ResearchLockPin> {
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(windows)]
+const ABOVE_NORMAL_PRIORITY_CLASS: u32 = 0x0000_8000;
 #[cfg(windows)]
 const ALLOW_LAN_SCRIPT: &str = include_str!("../scripts/allow-lan-firewall.ps1");
 
@@ -978,9 +980,11 @@ pub fn download_horizon_engine(
         .and_then(|v| v.parse::<u64>().ok());
 
     let mut reader = resp.into_reader();
-    let mut out = File::create(&zip_path).map_err(|e| format!("create zip: {e}"))?;
+    let raw_out = File::create(&zip_path).map_err(|e| format!("create zip: {e}"))?;
+    let mut out = BufWriter::with_capacity(256 * 1024, raw_out);
     let mut buf = [0u8; 65_536];
     let mut downloaded: u64 = 0;
+    let mut last_pct_step: u64 = 0;
     loop {
         if cancel.load(Ordering::Relaxed) {
             drop(out);
@@ -993,28 +997,32 @@ pub fn download_horizon_engine(
         }
         out.write_all(&buf[..n]).map_err(|e| format!("write zip: {e}"))?;
         downloaded += n as u64;
-        if let Some(total) = total_bytes
-            && total > 0
-        {
-            let frac = (downloaded as f32 / total as f32) * 0.75;
-            on_progress(
-                &format!(
-                    "Downloading Horizon Engine: {:.1} / {:.1} MB",
-                    downloaded as f64 / 1_048_576.0,
-                    total as f64 / 1_048_576.0
-                ),
-                frac,
-            );
-        } else {
-            on_progress(
-                &format!(
-                    "Downloading Horizon Engine: {:.1} MB",
-                    downloaded as f64 / 1_048_576.0
-                ),
-                0.35,
-            );
+        if downloaded.saturating_sub(last_pct_step) >= 512 * 1024 {
+            last_pct_step = downloaded;
+            if let Some(total) = total_bytes
+                && total > 0
+            {
+                let frac = (downloaded as f32 / total as f32) * 0.75;
+                on_progress(
+                    &format!(
+                        "Downloading Horizon Engine: {:.1} / {:.1} MB",
+                        downloaded as f64 / 1_048_576.0,
+                        total as f64 / 1_048_576.0
+                    ),
+                    frac,
+                );
+            } else {
+                on_progress(
+                    &format!(
+                        "Downloading Horizon Engine: {:.1} MB",
+                        downloaded as f64 / 1_048_576.0
+                    ),
+                    0.35,
+                );
+            }
         }
     }
+    out.flush().map_err(|e| format!("flush zip: {e}"))?;
     drop(out);
 
     on_log("Extracting Horizon engine archive...");
@@ -1040,10 +1048,13 @@ pub fn download_horizon_engine(
                 fs::create_dir_all(parent)
                     .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
             }
-            let mut dst =
+            let raw_dst =
                 File::create(&target).map_err(|e| format!("create {}: {e}", target.display()))?;
+            let mut dst = BufWriter::with_capacity(256 * 1024, raw_dst);
             std::io::copy(&mut entry, &mut dst)
                 .map_err(|e| format!("extract {}: {e}", target.display()))?;
+            dst.flush()
+                .map_err(|e| format!("flush {}: {e}", target.display()))?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -1106,6 +1117,27 @@ pub fn save_settings(settings: &LauncherSettings) -> Result<(), String> {
     }
     let body = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
     fs::write(&path, format!("{body}\n")).map_err(|e| format!("write {}: {e}", path.display()))
+}
+
+/// Scans `<minecraft_dir>/versions/` once and returns the set of version IDs whose `<id>.jar`
+/// exists on disk (used to avoid per-frame `is_file()` syscalls in the Versions tab).
+pub fn scan_installed_mc_versions(minecraft_dir: &Path) -> HashSet<String> {
+    let mut installed = HashSet::new();
+    let Ok(rd) = fs::read_dir(minecraft_dir.join("versions")) else {
+        return installed;
+    };
+    for entry in rd.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        if let Some(id) = dir.file_name().and_then(|s| s.to_str())
+            && dir.join(format!("{id}.jar")).is_file()
+        {
+            installed.insert(id.to_owned());
+        }
+    }
+    installed
 }
 
 /// Returns true only when `horizon-prepare` has actually completed and written
@@ -1995,7 +2027,7 @@ pub fn launch_horizon_client(opts: &LaunchOptions) -> Result<std::process::Child
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd.creation_flags(CREATE_NO_WINDOW | ABOVE_NORMAL_PRIORITY_CLASS);
     }
     cmd.spawn()
         .map_err(|e| format!("Failed to start {}: {e}", opts.build.client_exe.display()))
@@ -2173,7 +2205,7 @@ pub fn run_horizon_prepare(
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd.creation_flags(CREATE_NO_WINDOW | ABOVE_NORMAL_PRIORITY_CLASS);
     }
 
     on_log(&format!("Running horizon-prepare ({})...", prep.display()));
