@@ -131,6 +131,46 @@ impl SpringBank {
         }
         spring.value
     }
+
+    /// Immediately resets a spring's position & velocity so the next `animate()` call
+    /// performs a crisp entrance glide (e.g. tab switch or toast pop-in).
+    pub fn reset(&mut self, id: Id, value: f32) {
+        self.springs.insert(id, Spring::new(value, 1.0, 0.16));
+    }
+
+    /// Reads the current spring value without stepping it (returns `default` if unset).
+    pub fn current_or(&self, id: Id, default: f32) -> f32 {
+        self.springs.get(&id).map(|s| s.value).unwrap_or(default)
+    }
+}
+
+/// Floating bottom-right friendly feedback toast (spring slide-up + scale from 0.95).
+#[derive(Clone, Debug)]
+pub struct ToastState {
+    pub message: String,
+    pub accent: Color32,
+    pub created_at: std::time::Instant,
+    pub duration_secs: f32,
+}
+
+impl ToastState {
+    pub fn new(message: impl Into<String>, accent: Color32) -> Self {
+        Self {
+            message: message.into(),
+            accent,
+            created_at: std::time::Instant::now(),
+            duration_secs: 3.1,
+        }
+    }
+
+    pub fn is_expired(&self) -> bool {
+        self.created_at.elapsed().as_secs_f32() >= self.duration_secs
+    }
+
+    pub fn remaining_frac(&self) -> f32 {
+        let elapsed = self.created_at.elapsed().as_secs_f32();
+        (1.0 - elapsed / self.duration_secs).clamp(0.0, 1.0)
+    }
 }
 
 // ── Color & Typography Helpers ──────────────────────────────────────────────
@@ -459,7 +499,7 @@ pub fn paint_rail_icon(painter: &egui::Painter, center: Pos2, icon: RailIcon, co
     }
 }
 
-/// Crisp vector refresh icon button (replaces uneven Unicode `↻`).
+/// Crisp vector refresh icon button with satisfying 360° spring spin on click.
 pub fn icon_refresh_button(
     ui: &mut Ui,
     springs: &mut SpringBank,
@@ -474,6 +514,15 @@ pub fn icon_refresh_button(
     if enabled && resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
+    let spin_id = id.with("spin");
+    if enabled && resp.clicked() {
+        springs.reset(spin_id, 0.0);
+    }
+    let spin_t = if springs.current_or(spin_id, 1.0) < 0.999 {
+        springs.animate(ui.ctx(), spin_id, 1.0, 0.92, 0.34)
+    } else {
+        1.0
+    };
     let hover = springs.animate(ui.ctx(), id.with("h"), if enabled && resp.hovered() { 1.0 } else { 0.0 }, 1.0, 0.14);
     let pressed = enabled && resp.is_pointer_button_down_on();
     let press = springs.animate(
@@ -484,9 +533,9 @@ pub fn icon_refresh_button(
         if pressed { 0.08 } else { 0.16 },
     );
 
-    let draw = Rect::from_center_size(rect.center(), rect.size() * (1.0 - 0.04 * press));
+    let draw = Rect::from_center_size(rect.center(), rect.size() * (1.0 - 0.05 * press));
     let bg = lerp_color(CONTROL_BG, CONTROL_HOVER, hover);
-    let border = lerp_color(Color32::from_rgb(42, 58, 92), Color32::from_rgb(70, 94, 142), hover);
+    let border = lerp_color(Color32::from_rgb(42, 58, 92), Color32::from_rgb(76, 102, 152), hover);
     ui.painter().rect(
         draw,
         CornerRadius::same(14),
@@ -498,22 +547,40 @@ pub fn icon_refresh_button(
     let fg = if !enabled {
         TEXT_TERTIARY
     } else {
-        lerp_color(TEXT_SECONDARY, TEXT_PRIMARY, hover)
+        lerp_color(TEXT_SECONDARY, TEXT_PRIMARY, hover.max(1.0 - spin_t))
     };
     let c = draw.center();
     let r = 5.2_f32;
+    let rot = spin_t * TAU;
     let mut pts = Vec::with_capacity(14);
     for i in 0..=13 {
-        let a = -0.5 + (TAU * 0.78) * (i as f32 / 13.0);
+        let a = rot - 0.5 + (TAU * 0.78) * (i as f32 / 13.0);
         pts.push(Pos2::new(c.x + a.cos() * r, c.y + a.sin() * r));
     }
     let st = Stroke::new(1.5_f32, fg);
     ui.painter().add(egui::Shape::line(pts, st));
-    // Tiny arrowhead at top-right of arc
-    let tip = Pos2::new(c.x + (-0.5_f32).cos() * r, c.y + (-0.5_f32).sin() * r);
-    ui.painter().line_segment([tip, Pos2::new(tip.x - 3.2, tip.y - 0.6)], st);
-    ui.painter().line_segment([tip, Pos2::new(tip.x - 0.4, tip.y - 3.4)], st);
+    // Tiny arrowhead rotated smoothly with the arc
+    let tip_a = rot - 0.5_f32;
+    let tip = Pos2::new(c.x + tip_a.cos() * r, c.y + tip_a.sin() * r);
+    let arm1 = tip_a - 2.35;
+    let arm2 = tip_a - 0.95;
+    ui.painter().line_segment([tip, Pos2::new(tip.x + arm1.cos() * 3.3, tip.y + arm1.sin() * 3.3)], st);
+    ui.painter().line_segment([tip, Pos2::new(tip.x + arm2.cos() * 3.3, tip.y + arm2.sin() * 3.3)], st);
     resp
+}
+
+/// Vector-drawn chevron that smoothly rotates from right-pointing (`t = 0`) to down-pointing (`t = 1`).
+pub fn paint_chevron(painter: &egui::Painter, center: Pos2, size: f32, rot_t: f32, color: Color32) {
+    let angle = rot_t.clamp(0.0, 1.0) * (std::f32::consts::FRAC_PI_2);
+    let rot = |dx: f32, dy: f32| -> Pos2 {
+        let ca = angle.cos();
+        let sa = angle.sin();
+        Pos2::new(center.x + dx * ca - dy * sa, center.y + dx * sa + dy * ca)
+    };
+    let p0 = rot(-size * 0.35, -size * 0.65);
+    let p1 = rot(size * 0.45, 0.0);
+    let p2 = rot(-size * 0.35, size * 0.65);
+    painter.add(egui::Shape::line(vec![p0, p1, p2], Stroke::new(1.5_f32, color)));
 }
 
 /// Sleek rotating circular arc spinner (matches Presentia's loading ring).
@@ -593,6 +660,95 @@ pub fn grouped_card() -> egui::Frame {
         .inner_margin(Margin::symmetric(16, 6))
 }
 
+/// Renders a `surface_card()` that ALWAYS spans the full available width cleanly (never shrinks
+/// to content width on rows that only contain short horizontal controls).
+pub fn full_surface_card(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    let w = (ui.available_width() - 34.0).max(120.0);
+    surface_card().show(ui, |ui| {
+        ui.set_min_width(w);
+        ui.set_max_width(w);
+        add_contents(ui);
+    });
+}
+
+/// Renders a `grouped_card()` that ALWAYS spans the full available width cleanly so stacked cards
+/// align flush left-to-right on every tab and window size.
+pub fn full_grouped_card(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    let w = (ui.available_width() - 34.0).max(120.0);
+    grouped_card().show(ui, |ui| {
+        ui.set_min_width(w);
+        ui.set_max_width(w);
+        add_contents(ui);
+    });
+}
+
+/// Renders a responsive centered content column capped at `max_w` on wide/maximized screens,
+/// while filling 100% of available width on compact screens.
+pub fn responsive_container(ui: &mut Ui, max_w: f32, add_contents: impl FnOnce(&mut Ui)) {
+    let avail = ui.available_width();
+    if avail > max_w + 8.0 {
+        let side = ((avail - max_w) * 0.5).floor();
+        let rect = Rect::from_min_size(
+            Pos2::new(ui.cursor().left() + side, ui.cursor().top()),
+            Vec2::new(max_w, ui.available_height().max(40.0)),
+        );
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(Layout::top_down(Align::LEFT)),
+        );
+        child.set_width(max_w);
+        add_contents(&mut child);
+        let used_h = (child.min_rect().height()).max(0.0);
+        ui.allocate_space(Vec2::new(avail, used_h));
+    } else {
+        add_contents(ui);
+    }
+}
+
+/// Reserves a clean right-hand gutter (`14px`) inside a `ScrollArea` so the floating/solid
+/// vertical scrollbar NEVER overlaps card borders or right-aligned buttons.
+pub fn scroll_content(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    let inner_w = (ui.available_width() - 14.0).max(160.0);
+    ui.allocate_ui_with_layout(
+        Vec2::new(inner_w, 0.0),
+        Layout::top_down(Align::LEFT),
+        |ui| {
+            ui.set_min_width(inner_w);
+            ui.set_max_width(inner_w);
+            add_contents(ui);
+        },
+    );
+}
+
+/// Helper that truncates text cleanly with an ellipsis (`…`) to fit within `max_px` pixels.
+pub fn ellipsize_to_width(ui: &Ui, text: &str, font: &FontId, max_px: f32) -> String {
+    if max_px <= 12.0 {
+        return String::new();
+    }
+    let full_w = ui.fonts(|f| f.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE).size().x);
+    if full_w <= max_px {
+        return text.to_owned();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut lo = 0usize;
+    let mut hi = chars.len();
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let mut candidate: String = chars[..mid].iter().collect();
+        candidate.push('…');
+        let w = ui.fonts(|f| f.layout_no_wrap(candidate, font.clone(), Color32::WHITE).size().x);
+        if w <= max_px {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let mut out: String = chars[..lo].iter().collect();
+    out.push('…');
+    out
+}
+
 pub fn hairline_divider(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
     ui.painter()
@@ -619,6 +775,7 @@ pub fn pill_badge(ui: &mut Ui, text: &str, color: Color32) {
 /// Allocated two-zone row whose left and right panels can be rendered sequentially
 /// (avoiding Rust double-mutable-borrow conflicts when both sides use `&mut self` or `&mut springs`).
 pub struct SplitRow {
+    row_rect: Rect,
     left_rect: Rect,
     right_rect: Option<Rect>,
 }
@@ -637,7 +794,24 @@ impl SplitRow {
                 Vec2::new(right_w, height),
             )
         });
-        Self { left_rect, right_rect }
+        Self { row_rect, left_rect, right_rect }
+    }
+
+    /// Paints a whisper-soft spring hover highlight behind this row when the pointer is over it.
+    pub fn paint_hover(&self, ui: &Ui, springs: &mut SpringBank, id_salt: impl std::hash::Hash) {
+        let hovered = ui
+            .ctx()
+            .input(|i| i.pointer.hover_pos().is_some_and(|p| self.row_rect.contains(p)));
+        let id = ui.make_persistent_id(("row_h", id_salt));
+        let h = springs.animate(ui.ctx(), id, if hovered { 1.0 } else { 0.0 }, 1.0, 0.14);
+        if h > 0.01 {
+            let bg_rect = self.row_rect.expand2(Vec2::new(8.0, 3.0));
+            ui.painter().rect_filled(
+                bg_rect,
+                CornerRadius::same(8),
+                blend_over(SURFACE, CONTROL_BG, 0.72 * h),
+            );
+        }
     }
 
     pub fn left(&self, ui: &mut Ui, f: impl FnOnce(&mut Ui, f32)) {
@@ -657,6 +831,7 @@ impl SplitRow {
                     .max_rect(right_rect)
                     .layout(Layout::right_to_left(Align::Center)),
             );
+            right_ui.set_clip_rect(right_rect.intersect(ui.clip_rect()));
             f(&mut right_ui);
         }
     }
@@ -678,7 +853,8 @@ pub fn split_row(
 }
 
 /// Responsive page header: Title + subtitle cleanly clipped on the left, CTA pill on the right
-/// on normal viewports, stacking cleanly below on narrow viewports (`< 520px`) with zero overlap.
+/// on normal viewports, stacking cleanly below whenever space gets tight (`avail < right_w + 260`)
+/// so title/subtitle and buttons NEVER collide at ANY window width.
 pub fn page_header(
     ui: &mut Ui,
     title: &str,
@@ -687,16 +863,17 @@ pub fn page_header(
     cta_fn: impl FnOnce(&mut Ui),
 ) {
     let avail = ui.available_width();
-    if avail < 520.0 {
-        ui.label(RichText::new(title).size(24.0).strong().color(TEXT_PRIMARY));
+    let stack_threshold = (right_w + 260.0).max(500.0);
+    if avail < stack_threshold {
+        ui.label(RichText::new(title).size(23.0).strong().color(TEXT_PRIMARY));
         ui.add_space(2.0);
-        ui.label(RichText::new(subtitle).size(12.0).color(TEXT_SECONDARY));
+        ui.add(egui::Label::new(RichText::new(subtitle).size(12.0).color(TEXT_SECONDARY)).wrap());
         ui.add_space(8.0);
-        ui.horizontal(cta_fn);
+        ui.horizontal_wrapped(cta_fn);
     } else {
         let total_w = avail;
-        let left_w = (total_w - right_w - 14.0).max(160.0);
-        let height = 58.0_f32;
+        let left_w = (total_w - right_w - 14.0).max(180.0);
+        let height = 62.0_f32;
         let (rect, _) = ui.allocate_exact_size(Vec2::new(total_w, height), Sense::hover());
 
         let left_rect = Rect::from_min_size(rect.min, Vec2::new(left_w, height));
@@ -707,7 +884,7 @@ pub fn page_header(
         );
         left_ui.spacing_mut().item_spacing.y = 3.0;
         left_ui.set_clip_rect(left_rect.intersect(ui.clip_rect()));
-        left_ui.add(egui::Label::new(RichText::new(title).size(25.0).strong().color(TEXT_PRIMARY)).truncate());
+        left_ui.add(egui::Label::new(RichText::new(title).size(24.0).strong().color(TEXT_PRIMARY)).truncate());
         left_ui.add(egui::Label::new(RichText::new(subtitle).size(12.0).color(TEXT_SECONDARY)).truncate());
 
         let right_rect = Rect::from_min_size(
@@ -719,6 +896,7 @@ pub fn page_header(
                 .max_rect(right_rect)
                 .layout(Layout::right_to_left(Align::Center)),
         );
+        right_ui.set_clip_rect(right_rect.intersect(ui.clip_rect()));
         cta_fn(&mut right_ui);
     }
 }
@@ -820,6 +998,59 @@ pub fn build_skin_preview_texture(
 
     let img = ColorImage::from_rgba_unmultiplied([out_w, out_h], &canvas);
     ctx.load_texture("skin_preview", img, TextureOptions::NEAREST)
+}
+
+/// Composites a crisp `8×8` head portrait (base face + outer hat overlay) for the Play Hero avatar.
+pub fn build_skin_head_texture(
+    ctx: &egui::Context,
+    rgba: &[u8],
+    src_w: u32,
+    src_h: u32,
+) -> TextureHandle {
+    let out_w = 8usize;
+    let out_h = 8usize;
+    let mut canvas = vec![0u8; out_w * out_h * 4];
+    let scale = (src_w / 64).max(1) as usize;
+
+    let mut blit_head = |sx: usize, sy: usize, overlay: bool| {
+        let sx_px = sx * scale;
+        let sy_px = sy * scale;
+        if sy_px + 8 * scale > src_h as usize || sx_px + 8 * scale > src_w as usize {
+            return;
+        }
+        for row in 0..8 {
+            for col in 0..8 {
+                let si = ((sy_px + row * scale) * src_w as usize + (sx_px + col * scale)) * 4;
+                let di = (row * out_w + col) * 4;
+                if si + 3 >= rgba.len() || di + 3 >= canvas.len() {
+                    continue;
+                }
+                let sa = rgba[si + 3];
+                if overlay && sa == 0 {
+                    continue;
+                }
+                if !overlay || sa == 255 {
+                    canvas[di..di + 4].copy_from_slice(&rgba[si..si + 4]);
+                    if !overlay {
+                        canvas[di + 3] = 255;
+                    }
+                } else {
+                    let a = sa as f32 / 255.0;
+                    for c in 0..3 {
+                        let blended = rgba[si + c] as f32 * a + canvas[di + c] as f32 * (1.0 - a);
+                        canvas[di + c] = blended.round().clamp(0.0, 255.0) as u8;
+                    }
+                    canvas[di + 3] = 255;
+                }
+            }
+        }
+    };
+
+    blit_head(8, 8, false);
+    blit_head(40, 8, true);
+
+    let img = ColorImage::from_rgba_unmultiplied([out_w, out_h], &canvas);
+    ctx.load_texture("skin_head_avatar", img, TextureOptions::NEAREST)
 }
 
 /// Standard matched control sizes so buttons across every tab align cleanly.
@@ -945,6 +1176,14 @@ pub fn ios_button(
     };
 
     let painter = ui.painter();
+    if enabled && matches!(tone, ButtonTone::PrimaryPill) && hover_t > 0.02 {
+        let glow_rect = draw_rect.expand(2.5 * hover_t);
+        painter.rect_filled(
+            glow_rect,
+            CornerRadius::same(radius.saturating_add(3)),
+            blend_over(CANVAS, ACCENT, 0.22 * hover_t),
+        );
+    }
     painter.rect(
         draw_rect,
         CornerRadius::same(radius),
@@ -954,6 +1193,373 @@ pub fn ios_button(
     );
     painter.text(draw_rect.center(), Align2::CENTER_CENTER, label, font, fg);
     response
+}
+
+/// Interactive dashboard summary tile with tactile spring press, border brighten & subtle chevron.
+#[allow(clippy::too_many_arguments)]
+pub fn quick_stat_tile(
+    ui: &mut Ui,
+    springs: &mut SpringBank,
+    id_salt: impl std::hash::Hash,
+    width: f32,
+    dot_color: Color32,
+    caption: &str,
+    value: &str,
+    hint: &str,
+) -> egui::Response {
+    let id = ui.make_persistent_id(("stat_tile", id_salt));
+    let desired = Vec2::new(width.max(120.0), 66.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let hovered = resp.hovered();
+    let pressed = resp.is_pointer_button_down_on();
+    let hover_t = springs.animate(ui.ctx(), id.with("h"), if hovered { 1.0 } else { 0.0 }, 1.0, 0.14);
+    let press_t = springs.animate(
+        ui.ctx(),
+        id.with("p"),
+        if pressed { 1.0 } else { 0.0 },
+        if pressed { 1.0 } else { 0.90 },
+        if pressed { 0.07 } else { 0.15 },
+    );
+
+    let scale = 1.0 - 0.02 * press_t;
+    let draw = Rect::from_center_size(rect.center(), rect.size() * scale);
+    let fill = lerp_color(SURFACE, CONTROL_BG, hover_t * 0.65);
+    let border = lerp_color(CARD_STROKE, blend_over(CARD_STROKE, dot_color, 0.45), hover_t);
+
+    let p = ui.painter();
+    p.rect(
+        draw,
+        CornerRadius::same(11),
+        fill,
+        Stroke::new(1.0_f32, border),
+        StrokeKind::Inside,
+    );
+
+    // Top row: colored status dot + uppercase caption + subtle right chevron
+    let top_y = draw.top() + 16.0;
+    p.circle_filled(Pos2::new(draw.left() + 15.0, top_y), 3.4, dot_color);
+    p.text(
+        Pos2::new(draw.left() + 25.0, top_y),
+        Align2::LEFT_CENTER,
+        caption.to_ascii_uppercase(),
+        FontId::proportional(10.0),
+        TEXT_TERTIARY,
+    );
+    let chev_x = draw.right() - 14.0 + 2.0 * hover_t;
+    paint_chevron(
+        p,
+        Pos2::new(chev_x, top_y),
+        4.2,
+        0.0,
+        lerp_color(TEXT_TERTIARY, TEXT_SECONDARY, hover_t),
+    );
+
+    // Middle: bold value + hint (ellipsized cleanly so text never cuts mid-letter)
+    let text_max_w = (draw.width() - 26.0).max(40.0);
+    let val_font = FontId::proportional(13.5);
+    let hint_font = FontId::proportional(10.8);
+    let val_fit = ellipsize_to_width(ui, value, &val_font, text_max_w);
+    let hint_fit = ellipsize_to_width(ui, hint, &hint_font, text_max_w);
+    p.text(
+        Pos2::new(draw.left() + 13.0, draw.top() + 34.0),
+        Align2::LEFT_CENTER,
+        val_fit,
+        val_font,
+        TEXT_PRIMARY,
+    );
+    p.text(
+        Pos2::new(draw.left() + 13.0, draw.top() + 51.0),
+        Align2::LEFT_CENTER,
+        hint_fit,
+        hint_font,
+        lerp_color(TEXT_TERTIARY, TEXT_SECONDARY, hover_t),
+    );
+
+    resp
+}
+
+/// Friendly collapsible section header with spring-rotated chevron and optional status pill.
+pub fn collapsible_section_header(
+    ui: &mut Ui,
+    springs: &mut SpringBank,
+    id_salt: impl std::hash::Hash,
+    title: &str,
+    badge_text: &str,
+    badge_color: Color32,
+    expanded: &mut bool,
+) -> bool {
+    let id = ui.make_persistent_id(("coll_hdr", id_salt));
+    let total_w = ui.available_width().max(160.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(total_w, 30.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let toggled = resp.clicked();
+    if toggled {
+        *expanded = !*expanded;
+    }
+    let hover_t = springs.animate(ui.ctx(), id.with("h"), if resp.hovered() { 1.0 } else { 0.0 }, 1.0, 0.14);
+    let rot_t = springs.animate(ui.ctx(), id.with("rot"), if *expanded { 1.0 } else { 0.0 }, 1.0, 0.18);
+
+    let p = ui.painter();
+    if hover_t > 0.01 {
+        p.rect_filled(
+            rect,
+            CornerRadius::same(8),
+            blend_over(CANVAS, SURFACE, 0.85 * hover_t),
+        );
+    }
+
+    paint_chevron(
+        p,
+        Pos2::new(rect.left() + 10.0, rect.center().y),
+        4.6,
+        rot_t,
+        lerp_color(TEXT_TERTIARY, TEXT_PRIMARY, hover_t.max(rot_t * 0.5)),
+    );
+    p.text(
+        Pos2::new(rect.left() + 22.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        title.to_ascii_uppercase(),
+        FontId::proportional(10.8),
+        lerp_color(TEXT_SECONDARY, TEXT_PRIMARY, hover_t),
+    );
+
+    // Right status pill + subtle hint ("Show" / "Hide")
+    let hint = if *expanded { "Hide" } else { "Show" };
+    let hint_pos = Pos2::new(rect.right() - 8.0, rect.center().y);
+    p.text(
+        hint_pos,
+        Align2::RIGHT_CENTER,
+        hint,
+        FontId::proportional(11.0),
+        lerp_color(TEXT_TERTIARY, TEXT_SECONDARY, hover_t),
+    );
+
+    if !badge_text.is_empty() {
+        let font = FontId::proportional(10.0);
+        let tw = ui.fonts(|f| f.layout_no_wrap(badge_text.to_owned(), font.clone(), Color32::WHITE).size().x);
+        let pill_w = tw + 16.0;
+        let pill_r = Rect::from_min_size(
+            Pos2::new(rect.right() - 44.0 - pill_w, rect.center().y - 9.0),
+            Vec2::new(pill_w, 18.0),
+        );
+        let bg = blend_over(CANVAS, badge_color, 0.16);
+        p.rect(
+            pill_r,
+            CornerRadius::same(99),
+            bg,
+            Stroke::new(1.0_f32, blend_over(bg, badge_color, 0.25)),
+            StrokeKind::Inside,
+        );
+        p.text(pill_r.center(), Align2::CENTER_CENTER, badge_text, font, badge_color);
+    }
+
+    toggled
+}
+
+/// Renders a floating bottom-right spring-animated toast pill (scales from 0.95 -> 1.0, auto-dismisses).
+pub fn show_floating_toast(
+    ctx: &egui::Context,
+    springs: &mut SpringBank,
+    toast: &mut Option<ToastState>,
+    bottom_offset: f32,
+) {
+    let active = toast.as_ref().is_some_and(|t| !t.is_expired());
+    let anim = springs.animate(ctx, Id::new("floating_toast_t"), if active { 1.0 } else { 0.0 }, 0.92, 0.20);
+    if !active && anim < 0.02 {
+        *toast = None;
+        return;
+    }
+    let Some(t) = toast.as_ref() else {
+        return;
+    };
+    if active {
+        // Wake gently once around expiry so the toast dismisses cleanly without spinning at 60fps
+        let rem = (t.duration_secs - t.created_at.elapsed().as_secs_f32()).max(0.05);
+        ctx.request_repaint_after(std::time::Duration::from_secs_f32(rem.min(0.25)));
+    }
+
+    let screen = ctx.screen_rect();
+    let slide_y = (1.0 - anim) * 10.0;
+    let alpha = (anim.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let font = FontId::proportional(12.2);
+    let text_w = ctx.fonts(|f| f.layout_no_wrap(t.message.clone(), font.clone(), Color32::WHITE).size().x);
+    let base_w = (text_w + 42.0).clamp(140.0, (screen.width() - 36.0).max(160.0));
+    let base_h = 34.0_f32;
+    let scale = 0.95 + 0.05 * anim.clamp(0.0, 1.0);
+    let size = Vec2::new(base_w * scale, base_h * scale);
+    let anchor = Pos2::new(screen.right() - 18.0 - size.x * 0.5, screen.bottom() - bottom_offset - 16.0 - size.y * 0.5 + slide_y);
+    let rect = Rect::from_center_size(anchor, size);
+
+    let mut dismissed = false;
+    egui::Area::new(Id::new("floating_toast_area"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(rect.min)
+        .interactable(true)
+        .show(ctx, |ui| {
+            let (_, resp) = ui.allocate_exact_size(rect.size(), Sense::click());
+            if resp.hovered() {
+                ctx.set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if resp.clicked() {
+                dismissed = true;
+            }
+            let bg = with_alpha(blend_over(SURFACE, t.accent, 0.12), alpha);
+            let border = with_alpha(blend_over(CARD_STROKE, t.accent, 0.48), alpha);
+            let p = ui.painter();
+            p.rect_filled(
+                rect.translate(Vec2::new(0.0, 3.0)),
+                CornerRadius::same(17),
+                Color32::from_black_alpha((alpha as f32 * 0.35) as u8),
+            );
+            p.rect(
+                rect,
+                CornerRadius::same(17),
+                bg,
+                Stroke::new(1.0_f32, border),
+                StrokeKind::Inside,
+            );
+            p.circle_filled(
+                Pos2::new(rect.left() + 15.0, rect.center().y),
+                3.8,
+                with_alpha(t.accent, alpha),
+            );
+            let clip = Rect::from_min_max(
+                Pos2::new(rect.left() + 24.0, rect.top()),
+                Pos2::new(rect.right() - 12.0, rect.bottom()),
+            );
+            p.with_clip_rect(clip).text(
+                Pos2::new(rect.left() + 26.0, rect.center().y),
+                Align2::LEFT_CENTER,
+                &t.message,
+                font,
+                with_alpha(TEXT_PRIMARY, alpha),
+            );
+
+            // Subtle shrinking progress underline
+            let frac = t.remaining_frac();
+            if frac > 0.02 && active {
+                let bar_w = (rect.width() - 28.0) * frac;
+                let bar = Rect::from_min_size(
+                    Pos2::new(rect.left() + 14.0, rect.bottom() - 2.5),
+                    Vec2::new(bar_w, 1.5),
+                );
+                p.rect_filled(bar, CornerRadius::same(1), with_alpha(t.accent, (alpha as f32 * 0.65) as u8));
+            }
+        });
+    if dismissed {
+        *toast = None;
+        ctx.request_repaint();
+    }
+}
+
+/// Sidebar navigation button supporting both expanded labeled mode (`width >= 100`)
+/// and compact icon-only mode (`width < 100`), with spring hover, press squash & live badges.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_sidebar_item(
+    ui: &mut Ui,
+    springs: &mut SpringBank,
+    rect: Rect,
+    id: Id,
+    icon: RailIcon,
+    label: &str,
+    tooltip: &str,
+    active_mix: f32,
+    expanded: bool,
+    badge_count: Option<usize>,
+    status_dot_col: Option<Color32>,
+) -> egui::Response {
+    let resp = ui.interact(rect, id, Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let hovered = resp.hovered();
+    let pressed = resp.is_pointer_button_down_on();
+    let hover_t = springs.animate(ui.ctx(), id.with("h"), if hovered { 1.0 } else { 0.0 }, 1.0, 0.13);
+    let press_t = springs.animate(
+        ui.ctx(),
+        id.with("p"),
+        if pressed { 1.0 } else { 0.0 },
+        if pressed { 1.0 } else { 0.90 },
+        if pressed { 0.07 } else { 0.15 },
+    );
+
+    let p = ui.painter();
+    let draw = Rect::from_center_size(rect.center(), rect.size() * (1.0 - 0.028 * press_t));
+    if hover_t > 0.01 && active_mix < 0.85 {
+        p.rect_filled(
+            draw,
+            CornerRadius::same(10),
+            blend_over(CHROME, CONTROL_BG, (1.0 - active_mix) * hover_t * 0.9),
+        );
+    }
+
+    let icon_col = lerp_color(
+        lerp_color(TEXT_SECONDARY, TEXT_PRIMARY, hover_t * 0.7),
+        ACCENT,
+        active_mix,
+    );
+    let text_col = lerp_color(
+        lerp_color(TEXT_SECONDARY, TEXT_PRIMARY, hover_t * 0.85),
+        TEXT_PRIMARY,
+        active_mix,
+    );
+
+    if expanded {
+        let icon_center = Pos2::new(draw.left() + 20.0 + hover_t * 1.2, draw.center().y);
+        paint_rail_icon(p, icon_center, icon, icon_col);
+        p.text(
+            Pos2::new(draw.left() + 38.0 + hover_t * 1.2, draw.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            FontId::proportional(12.8),
+            text_col,
+        );
+        if let Some(dot) = status_dot_col {
+            p.circle_filled(Pos2::new(draw.right() - 12.0, draw.center().y), 3.4, dot);
+        } else if let Some(n) = badge_count
+            && n > 0
+        {
+            let txt = n.to_string();
+            let font = FontId::proportional(10.0);
+            let tw = ui.fonts(|f| f.layout_no_wrap(txt.clone(), font.clone(), Color32::WHITE).size().x);
+            let pw = (tw + 10.0).max(18.0);
+            let pr = Rect::from_min_size(
+                Pos2::new(draw.right() - pw - 8.0, draw.center().y - 8.5),
+                Vec2::new(pw, 17.0),
+            );
+            let bg = if active_mix > 0.5 {
+                blend_over(CHROME, ACCENT, 0.28)
+            } else {
+                PILL_BG
+            };
+            p.rect_filled(pr, CornerRadius::same(9), bg);
+            p.text(
+                pr.center(),
+                Align2::CENTER_CENTER,
+                txt,
+                font,
+                if active_mix > 0.5 { ACCENT_HOVER } else { TEXT_SECONDARY },
+            );
+        }
+        resp
+    } else {
+        paint_rail_icon(p, draw.center(), icon, icon_col);
+        if let Some(dot) = status_dot_col {
+            p.circle_filled(Pos2::new(draw.right() - 7.0, draw.top() + 7.0), 3.0, dot);
+        } else if badge_count.is_some_and(|n| n > 0) {
+            p.circle_filled(
+                Pos2::new(draw.right() - 7.0, draw.top() + 7.0),
+                2.5,
+                blend_over(CHROME, ACCENT, 0.85),
+            );
+        }
+        resp.on_hover_text(tooltip)
+    }
 }
 
 /// iOS spring toggle switch (`UISwitch` with thumb glide + subtle press stretch).
@@ -1164,5 +1770,22 @@ mod tests {
         ] {
             assert!(c.r() <= c.a() && c.g() <= c.a() && c.b() <= c.a());
         }
+    }
+
+    #[test]
+    fn spring_bank_reset_sets_immediate_value() {
+        let mut bank = SpringBank::default();
+        let id = Id::new("test_tab_enter");
+        assert_eq!(bank.current_or(id, 1.0), 1.0);
+        bank.reset(id, 0.0);
+        assert_eq!(bank.current_or(id, 1.0), 0.0);
+    }
+
+    #[test]
+    fn toast_state_starts_unexpired_and_counts_down() {
+        let toast = ToastState::new("Copied LAN IP", GREEN);
+        assert!(!toast.is_expired());
+        let rem = toast.remaining_frac();
+        assert!(rem > 0.8 && rem <= 1.0);
     }
 }
