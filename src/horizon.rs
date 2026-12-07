@@ -1731,8 +1731,135 @@ pub struct LaunchOptions {
     pub disable_hdr: bool,
 }
 
+/// Returns `true` on Windows when the current process has `ProcessRedirectionTrustPolicy`
+/// (`RedirectionGuard`) enforced — e.g. when launched from an installer (`*Setup*.exe`) or
+/// elevated token on Windows 11 24H2+/26300 — which causes `os error 448` when Horizon traverses
+/// NTFS junctions inside `.horizon-cache/mod-content/`.
+pub fn is_redirection_trust_enforced() -> bool {
+    #[cfg(windows)]
+    {
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> *mut std::ffi::c_void;
+            fn GetProcessMitigationPolicy(
+                h_process: *mut std::ffi::c_void,
+                mitigation_policy: i32,
+                lp_buffer: *mut u32,
+                dw_length: usize,
+            ) -> i32;
+        }
+        const PROCESS_REDIRECTION_TRUST_POLICY: i32 = 16;
+        let mut flags: u32 = 0;
+        let ok = unsafe {
+            GetProcessMitigationPolicy(
+                GetCurrentProcess(),
+                PROCESS_REDIRECTION_TRUST_POLICY,
+                &mut flags,
+                std::mem::size_of::<u32>(),
+            )
+        };
+        ok != 0 && (flags & 0x1) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn is_reparse_point(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        fs::symlink_metadata(path)
+            .map(|m| (m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        fs::symlink_metadata(path)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+    }
+}
+
+fn hardlink_mirror_dir(src: &Path, dst: &Path) -> Result<(), String> {
+    fs::create_dir_all(dst).map_err(|e| format!("mkdir {}: {e}", dst.display()))?;
+    let rd = fs::read_dir(src).map_err(|e| format!("read_dir {}: {e}", src.display()))?;
+    for entry in rd.flatten() {
+        let name = entry.file_name();
+        let sp = entry.path();
+        let dp = dst.join(&name);
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_dir() {
+            hardlink_mirror_dir(&sp, &dp)?;
+        } else if ft.is_file() {
+            if dp.exists() {
+                continue;
+            }
+            if fs::hard_link(&sp, &dp).is_err() {
+                fs::copy(&sp, &dp)
+                    .map_err(|e| format!("copy {} -> {}: {e}", sp.display(), dp.display()))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Replaces NTFS junctions inside `<game_dir>/.horizon-cache/mod-content/*` with real directories
+/// backed by zero-copy NTFS hardlinks from `resources_dir` so Windows 11 `RedirectionGuard` never
+/// rejects them with `ERROR_UNTRUSTED_MOUNT_POINT` (`os error 448`).
+pub fn materialize_mod_content_junctions(
+    game_dir: &Path,
+    resources_dir: &Path,
+) -> Result<usize, String> {
+    let mod_cache = game_dir.join(".horizon-cache").join("mod-content");
+    let Ok(hashes) = fs::read_dir(&mod_cache) else {
+        return Ok(0);
+    };
+    let mut fixed = 0usize;
+    let rel_candidates = [
+        "assets",
+        "biome-parameters",
+        "classes",
+        "client-classes",
+        "data",
+        "worldgen/biome_parameters",
+        "worldgen/structure",
+    ];
+
+    for hash_entry in hashes.flatten() {
+        let hash_dir = hash_entry.path();
+        if !hash_dir.is_dir() {
+            continue;
+        }
+        for rel in rel_candidates {
+            let link_path = hash_dir.join(rel);
+            if !is_reparse_point(&link_path) {
+                continue;
+            }
+            let src_path = resources_dir.join(rel);
+            if !src_path.is_dir() {
+                continue;
+            }
+            // Removing a junction removes ONLY the reparse point itself, never target files.
+            fs::remove_dir(&link_path)
+                .map_err(|e| format!("remove junction {}: {e}", link_path.display()))?;
+            hardlink_mirror_dir(&src_path, &link_path)?;
+            fixed += 1;
+        }
+    }
+    Ok(fixed)
+}
+
 pub fn launch_horizon_client(opts: &LaunchOptions) -> Result<std::process::Child, String> {
     ensure_first_launch_ready(&opts.game_dir, &opts.graphics_api, opts.disable_hdr)?;
+    if is_redirection_trust_enforced()
+        && let Some(res_dir) = opts.resources_dir.as_deref().or(opts.build.resources_dir.as_deref())
+    {
+        let _ = materialize_mod_content_junctions(&opts.game_dir, res_dir);
+    }
     let clean = ensure_offline_player_name(&opts.game_dir, &opts.username)?;
     let args = build_launch_args(
         &opts.build,
@@ -2192,5 +2319,23 @@ mod tests {
         assert_eq!(graphics_api_env_value("auto"), None);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hardlink_mirror_copies_tree_without_reparse_points() {
+        let base = std::env::temp_dir().join(format!("horizon_offline_mirror_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let src = base.join("src");
+        let dst = base.join("dst");
+        fs::create_dir_all(src.join("nested")).unwrap();
+        fs::write(src.join("root.txt"), b"hello").unwrap();
+        fs::write(src.join("nested").join("leaf.json"), b"{}").unwrap();
+
+        hardlink_mirror_dir(&src, &dst).unwrap();
+        assert!(!is_reparse_point(&dst));
+        assert_eq!(fs::read(dst.join("root.txt")).unwrap(), b"hello");
+        assert_eq!(fs::read(dst.join("nested").join("leaf.json")).unwrap(), b"{}");
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

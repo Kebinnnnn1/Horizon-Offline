@@ -70,4 +70,4 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "
 
 [Run]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\scripts\allow-lan-firewall.ps1"" -AppDir ""{app}"""; StatusMsg: "Allowing Horizon LAN multiplayer in Windows Firewall..."; Flags: runhidden waituntilterminated skipifsilent; Tasks: lanfirewall
-Filename: "{app}\{#AppExeName}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#AppExeName}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent shellexec

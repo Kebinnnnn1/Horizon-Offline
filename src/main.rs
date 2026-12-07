@@ -22,8 +22,8 @@ use horizon::{
     default_java_runtime_dir, default_resources_dir, default_skins_dir, delete_all_engines,
     detect_java_home, detect_lan_ipv4, discover_horizon_builds, download_horizon_engine, exe_dir,
     format_size_short, has_prepared_resources, import_resource_pack, import_shader_pack,
-    import_skin_png, launch_horizon_client, load_settings, open_folder_in_explorer,
-    read_latest_crash_summary, read_research_lock_pin, redact_endpoints, run_horizon_prepare,
+    import_skin_png, launch_horizon_client, load_settings, materialize_mod_content_junctions,
+    open_folder_in_explorer, read_latest_crash_summary, read_research_lock_pin, redact_endpoints, run_horizon_prepare,
     save_settings, scan_installed_mods, scan_resource_packs, scan_saved_skins, scan_shader_packs,
     set_mod_enabled, set_picked_shader_pack, set_resource_pack_enabled,
 };
@@ -836,10 +836,13 @@ impl HorizonOfflineApp {
             }
             ctx_bg.request_repaint();
 
-            // 3. First-launch crash watchdog (6s): if Horizon exits early with an error on
-            // Auto/Vulkan (common on Optimus / cold-start laptop GPUs), auto-retry once with DX12!
+            // 3. Startup crash watchdog (15s):
+            // - If Horizon hits Windows 11 os error 448 ("untrusted mount point") on NTFS junctions
+            //   inside .horizon-cache/mod-content/, materialize them as real hardlinked folders & retry!
+            // - Otherwise, if Horizon crashes on Auto/Vulkan (common on Optimus/cold-start laptop GPUs),
+            //   auto-retry once with DirectX 12 compatibility mode!
             let start = std::time::Instant::now();
-            while start.elapsed() < std::time::Duration::from_secs(6) {
+            while start.elapsed() < std::time::Duration::from_secs(15) {
                 thread::sleep(std::time::Duration::from_millis(350));
                 match child.try_wait() {
                     Ok(Some(status)) => {
@@ -852,11 +855,59 @@ impl HorizonOfflineApp {
                             &shared,
                             format!("[WARN] Horizon closed right after launch ({detail})."),
                         );
+                        let detail_lower = detail.to_ascii_lowercase();
+                        let is_mount_point_err = detail_lower.contains("untrusted mount point")
+                            || detail_lower.contains("os error 448");
                         let can_dx12_retry = matches!(
                             opts.graphics_api.trim().to_ascii_lowercase().as_str(),
                             "auto" | "vulkan" | ""
                         );
-                        if can_dx12_retry {
+                        if is_mount_point_err {
+                            Self::push_log(
+                                &shared,
+                                "[INFO] Fixing Windows 11 mount-point cache junctions (os error 448) and relaunching...",
+                            );
+                            Self::set_status(
+                                &shared,
+                                "Fixing Windows 11 junction cache (error 448)...",
+                                Some(0.75),
+                            );
+                            ctx_bg.request_repaint();
+                            if let Some(res_dir) = opts
+                                .resources_dir
+                                .as_deref()
+                                .or(opts.build.resources_dir.as_deref())
+                            {
+                                match materialize_mod_content_junctions(&opts.game_dir, res_dir) {
+                                    Ok(n) => Self::push_log(
+                                        &shared,
+                                        format!("[OK] Materialized {n} mod-content junction(s) as real folders."),
+                                    ),
+                                    Err(e) => Self::push_log(
+                                        &shared,
+                                        format!("[WARN] Junction repair: {e}"),
+                                    ),
+                                }
+                            }
+                            match launch_horizon_client(&opts) {
+                                Ok(_) => {
+                                    Self::push_log(
+                                        &shared,
+                                        "[OK] Relaunched Horizon cleanly after repairing mod-content junctions.",
+                                    );
+                                    Self::set_status(
+                                        &shared,
+                                        format!("Playing offline as {name}"),
+                                        Some(1.0),
+                                    );
+                                }
+                                Err(err) => {
+                                    ctx_bg.send_viewport_cmd(ViewportCommand::Minimized(false));
+                                    Self::push_log(&shared, format!("[ERROR] Relaunch failed: {err}"));
+                                    Self::set_status(&shared, format!("Launch crashed: {detail}"), Some(0.0));
+                                }
+                            }
+                        } else if can_dx12_retry {
                             Self::push_log(
                                 &shared,
                                 "[INFO] Auto-retrying launch with DirectX 12 compatibility mode...",
