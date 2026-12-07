@@ -36,16 +36,18 @@ use mojang::{
     DEFAULT_JAVA_COMPONENT, DownloadOptions, VersionManifest, download_java_runtime,
     download_minecraft_version, fetch_manifest,
 };
+#[cfg(not(target_os = "macos"))]
+use ui_kit::{WinCtrl, handle_frameless_resize, window_ctrl_btn};
 use ui_kit::{
     ACCENT, AMBER, ButtonTone, CANVAS, CHROME, CONTROL_HOVER, CTA_PILL_SIZE, GREEN, HAIRLINE,
     PILL_BG, RED, ROW_CHIP_SIZE, RailIcon, SURFACE, SplitRow, SpringBank, TEXT_PRIMARY,
-    TEXT_SECONDARY, TEXT_TERTIARY, ToastState, WinCtrl, blend_over, build_skin_head_texture,
+    TEXT_SECONDARY, TEXT_TERTIARY, ToastState, blend_over, build_skin_head_texture,
     build_skin_preview_texture, collapsible_section_header, compact_path, configure_theme_and_fonts,
-    full_grouped_card, full_surface_card, hairline_divider, handle_frameless_resize,
-    horizon_window_icon, icon_refresh_button, ios_button, ios_progress_bar, ios_segmented,
-    ios_toggle, left_label, left_slot, load_horizon_logo_texture, page_header, paint_sidebar_item,
-    paint_spinner, pill_badge, quick_stat_tile, responsive_container, scroll_content,
-    section_caption, show_floating_toast, split_row, status_dot, window_ctrl_btn,
+    full_grouped_card, full_surface_card, hairline_divider, horizon_window_icon,
+    icon_refresh_button, ios_button, ios_progress_bar, ios_segmented, ios_toggle, left_label,
+    left_slot, load_horizon_logo_texture, page_header, paint_sidebar_item, paint_spinner,
+    pill_badge, quick_stat_tile, responsive_container, scroll_content, section_caption,
+    show_floating_toast, split_row, status_dot,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -858,10 +860,11 @@ impl HorizonOfflineApp {
                         let detail_lower = detail.to_ascii_lowercase();
                         let is_mount_point_err = detail_lower.contains("untrusted mount point")
                             || detail_lower.contains("os error 448");
-                        let can_dx12_retry = matches!(
-                            opts.graphics_api.trim().to_ascii_lowercase().as_str(),
-                            "auto" | "vulkan" | ""
-                        );
+                        let can_dx12_retry = cfg!(windows)
+                            && matches!(
+                                opts.graphics_api.trim().to_ascii_lowercase().as_str(),
+                                "auto" | "vulkan" | ""
+                            );
                         if is_mount_point_err {
                             Self::push_log(
                                 &shared,
@@ -1170,9 +1173,11 @@ impl HorizonOfflineApp {
             _ => "Default",
         };
         let api_short = match self.settings.graphics_api.as_str() {
+            "metal" => "Metal",
             "dx12" => "DirectX 12",
             "vulkan" => "Vulkan",
             "opengl" => "OpenGL",
+            _ if cfg!(target_os = "macos") => "Auto (Metal)",
             _ => "Auto (DX12 safe)",
         };
         let perf_dot = if self.settings.performance_preset == "default" { TEXT_SECONDARY } else { GREEN };
@@ -3195,19 +3200,28 @@ impl HorizonOfflineApp {
                         ui.horizontal(|ui| {
                             left_label(ui, label_w, RichText::new("Graphics API").size(12.5).color(TEXT_SECONDARY));
                             let api_label = match self.settings.graphics_api.as_str() {
+                                "metal" => "Metal (Best for macOS)",
                                 "dx12" => "DirectX 12 (Best for Laptops)",
                                 "vulkan" => "Vulkan",
                                 "opengl" => "OpenGL (Legacy)",
+                                _ if cfg!(target_os = "macos") => "Auto (Metal)",
                                 _ => "Auto (Vulkan + DX12 Fallback)",
                             };
                             egui::ComboBox::from_id_salt("settings_gfx_api")
                                 .width(combo_w)
                                 .selected_text(api_label)
                                 .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut self.settings.graphics_api, "auto".to_owned(), "Auto (Vulkan + DX12 Fallback)");
-                                    ui.selectable_value(&mut self.settings.graphics_api, "dx12".to_owned(), "DirectX 12 (Best for Laptops)");
-                                    ui.selectable_value(&mut self.settings.graphics_api, "vulkan".to_owned(), "Vulkan");
-                                    ui.selectable_value(&mut self.settings.graphics_api, "opengl".to_owned(), "OpenGL (Legacy)");
+                                    if cfg!(target_os = "macos") {
+                                        ui.selectable_value(&mut self.settings.graphics_api, "auto".to_owned(), "Auto (Metal)");
+                                        ui.selectable_value(&mut self.settings.graphics_api, "metal".to_owned(), "Metal (Best for macOS)");
+                                        ui.selectable_value(&mut self.settings.graphics_api, "vulkan".to_owned(), "Vulkan (MoltenVK)");
+                                        ui.selectable_value(&mut self.settings.graphics_api, "opengl".to_owned(), "OpenGL (Legacy)");
+                                    } else {
+                                        ui.selectable_value(&mut self.settings.graphics_api, "auto".to_owned(), "Auto (Vulkan + DX12 Fallback)");
+                                        ui.selectable_value(&mut self.settings.graphics_api, "dx12".to_owned(), "DirectX 12 (Best for Laptops)");
+                                        ui.selectable_value(&mut self.settings.graphics_api, "vulkan".to_owned(), "Vulkan");
+                                        ui.selectable_value(&mut self.settings.graphics_api, "opengl".to_owned(), "OpenGL (Legacy)");
+                                    }
                                 });
                         });
                         ui.add_space(5.0);
@@ -3416,6 +3430,7 @@ impl eframe::App for HorizonOfflineApp {
         if ctx.input(|i| i.viewport().minimized.unwrap_or(false)) {
             return;
         }
+        #[cfg(not(target_os = "macos"))]
         handle_frameless_resize(ctx);
 
         let want_logs = self.show_logs;
@@ -3445,14 +3460,15 @@ impl eframe::App for HorizonOfflineApp {
             self.refresh_packs();
         }
 
+        #[cfg(not(target_os = "macos"))]
         let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
 
-        // Keyboard shortcuts for snappy tab switching (when not typing in a text field)
+        // Keyboard shortcuts for snappy tab switching (Cmd on macOS, Ctrl on Windows/Linux)
         if !ctx.wants_keyboard_input() {
             let mut key_tab = None;
             let mut toggle_logs = false;
             ctx.input(|i| {
-                if i.modifiers.ctrl {
+                if i.modifiers.command {
                     if i.key_pressed(egui::Key::Num1) {
                         key_tab = Some(Tab::Play);
                     } else if i.key_pressed(egui::Key::Num2) {
@@ -3504,14 +3520,17 @@ impl eframe::App for HorizonOfflineApp {
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        if window_ctrl_btn(ui, &mut self.springs, "win_close", WinCtrl::Close).clicked() {
-                            ctx.send_viewport_cmd(ViewportCommand::Close);
-                        }
-                        if window_ctrl_btn(ui, &mut self.springs, "win_max", WinCtrl::Maximize(is_max)).clicked() {
-                            ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
-                        }
-                        if window_ctrl_btn(ui, &mut self.springs, "win_min", WinCtrl::Minimize).clicked() {
-                            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                        #[cfg(not(target_os = "macos"))]
+                        {
+                            if window_ctrl_btn(ui, &mut self.springs, "win_close", WinCtrl::Close).clicked() {
+                                ctx.send_viewport_cmd(ViewportCommand::Close);
+                            }
+                            if window_ctrl_btn(ui, &mut self.springs, "win_max", WinCtrl::Maximize(is_max)).clicked() {
+                                ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
+                            }
+                            if window_ctrl_btn(ui, &mut self.springs, "win_min", WinCtrl::Minimize).clicked() {
+                                ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                            }
                         }
 
                         if busy {
@@ -3549,12 +3568,15 @@ impl eframe::App for HorizonOfflineApp {
                             }
                         }
 
-                        let drag_w = ui.available_width().max(16.0);
-                        let (_, drag_resp) = ui.allocate_exact_size(Vec2::new(drag_w, 44.0), Sense::click_and_drag());
-                        if drag_resp.double_clicked() {
-                            ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
-                        } else if drag_resp.drag_started_by(egui::PointerButton::Primary) {
-                            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                        #[cfg(not(target_os = "macos"))]
+                        {
+                            let drag_w = ui.available_width().max(16.0);
+                            let (_, drag_resp) = ui.allocate_exact_size(Vec2::new(drag_w, 44.0), Sense::click_and_drag());
+                            if drag_resp.double_clicked() {
+                                ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
+                            } else if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                                ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                            }
                         }
                     });
                 });
@@ -4127,7 +4149,7 @@ fn text_setting_row(
 fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Horizon Offline")
-        .with_decorations(false)
+        .with_decorations(cfg!(target_os = "macos"))
         .with_inner_size([960.0, 600.0])
         .with_min_inner_size([660.0, 460.0]);
     if let Some(icon) = horizon_window_icon() {

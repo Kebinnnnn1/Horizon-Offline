@@ -231,6 +231,41 @@ pub fn download_verified_file(
     Ok(false)
 }
 
+/// Returns the Mojang `version.json` OS identifier for the current compile target.
+pub fn current_mojang_os() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "osx"
+    } else if cfg!(target_os = "linux") {
+        "linux"
+    } else {
+        "windows"
+    }
+}
+
+/// Returns the Mojang architecture identifier for the current compile target.
+pub fn current_mojang_arch() -> &'static str {
+    if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x64"
+    }
+}
+
+/// Returns Mojang's `java-runtime/all.json` platform keys in preference order.
+pub fn java_runtime_platform_keys() -> &'static [&'static str] {
+    if cfg!(target_os = "macos") {
+        if cfg!(target_arch = "aarch64") {
+            &["mac-os-arm64", "mac-os"]
+        } else {
+            &["mac-os"]
+        }
+    } else if cfg!(target_os = "linux") {
+        &["linux"]
+    } else {
+        &["windows-x64"]
+    }
+}
+
 /// Evaluates Mojang `version.json` library `rules` for the target OS and architecture.
 pub fn library_allowed_for_os(library: &Value, os_name: &str, arch: &str) -> bool {
     let Some(rules) = library.get("rules").and_then(Value::as_array) else {
@@ -241,6 +276,7 @@ pub fn library_allowed_for_os(library: &Value, os_name: &str, arch: &str) -> boo
     }
     let arch_l = arch.to_ascii_lowercase();
     let is_x64 = matches!(arch_l.as_str(), "x64" | "x86_64" | "amd64");
+    let is_arm64 = matches!(arch_l.as_str(), "arm64" | "aarch64");
     let mut allowed = false;
 
     for rule in rules {
@@ -258,6 +294,8 @@ pub fn library_allowed_for_os(library: &Value, os_name: &str, arch: &str) -> boo
                 let ra = rule_arch.to_ascii_lowercase();
                 let arch_ok = if is_x64 {
                     matches!(ra.as_str(), "x64" | "x86_64" | "amd64")
+                } else if is_arm64 {
+                    matches!(ra.as_str(), "arm64" | "aarch64")
                 } else {
                     ra == arch_l
                 };
@@ -312,8 +350,21 @@ pub fn collect_library_downloads(
     let libs_root = out_dir.join("libraries");
     let mut items = Vec::new();
     let mut seen = HashSet::new();
+    let is_arm = matches!(arch.to_ascii_lowercase().as_str(), "arm64" | "aarch64");
     let classifier_keys: &[&str] = if os_name.eq_ignore_ascii_case("windows") {
-        &["natives-windows", "natives-windows-64"]
+        if is_arm {
+            &["natives-windows-arm64", "natives-windows"]
+        } else {
+            &["natives-windows", "natives-windows-64"]
+        }
+    } else if os_name.eq_ignore_ascii_case("osx") {
+        if is_arm {
+            &["natives-macos-arm64", "natives-macos", "natives-osx"]
+        } else {
+            &["natives-macos", "natives-osx"]
+        }
+    } else if os_name.eq_ignore_ascii_case("linux") {
+        &["natives-linux"]
     } else {
         &[]
     };
@@ -601,8 +652,8 @@ pub fn ensure_pinned_vanilla_files(
         server_jar = Some(path);
     }
 
-    // All required Windows x64 libraries (fixes e.g. lwjgl-freetype-3.4.3 vs 3.4.3-mojang-2.15.0)
-    let libs = collect_library_downloads(&meta, out_dir, "windows", "x64");
+    // All required platform libraries (fixes e.g. lwjgl-freetype-3.4.3 vs 3.4.3-mojang-2.15.0)
+    let libs = collect_library_downloads(&meta, out_dir, current_mojang_os(), current_mojang_arch());
     run_batch(&libs, "Libraries", jobs, cancel, on_progress, on_log)?;
 
     // Matching asset index & objects
@@ -776,8 +827,8 @@ pub fn download_minecraft_version(
         }
     }
 
-    // OS-filtered Windows x64 libraries
-    let libs = collect_library_downloads(&meta, out_dir, "windows", "x64");
+    // OS-filtered libraries for current platform
+    let libs = collect_library_downloads(&meta, out_dir, current_mojang_os(), current_mojang_arch());
     run_batch(&libs, "Libraries", opts.jobs, cancel, on_progress, on_log)?;
 
     // Asset index & objects
@@ -860,8 +911,67 @@ pub fn collect_java_runtime_downloads(runtime_manifest: &Value, dest_dir: &Path)
     items
 }
 
-/// Downloads Mojang's official Java 25 runtime (`java-runtime-epsilon` for `windows-x64`)
-/// from `java_manifest_url` (or a direct `.zip` / Adoptium binary URL if not a Mojang `all.json`).
+fn resolve_java_home_dir(root: &Path) -> Option<PathBuf> {
+    let bin_name = if cfg!(windows) { "java.exe" } else { "java" };
+    let direct_candidates = [
+        root.to_path_buf(),
+        root.join("jre.bundle").join("Contents").join("Home"),
+        root.join("Contents").join("Home"),
+    ];
+    for cand in direct_candidates {
+        if cand.join("bin").join(bin_name).is_file() {
+            return Some(cand);
+        }
+    }
+    if let Ok(rd) = fs::read_dir(root) {
+        for entry in rd.flatten().map(|e| e.path()) {
+            if !entry.is_dir() {
+                continue;
+            }
+            for cand in [
+                entry.clone(),
+                entry.join("jre.bundle").join("Contents").join("Home"),
+                entry.join("Contents").join("Home"),
+            ] {
+                if cand.join("bin").join(bin_name).is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(unix)]
+fn apply_java_manifest_unix_extras(runtime_manifest: &Value, dest_dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(files) = runtime_manifest.get("files").and_then(Value::as_object) else {
+        return;
+    };
+    for (rel_path, entry) in files {
+        let kind = entry.get("type").and_then(Value::as_str).unwrap_or("");
+        let target = dest_dir.join(rel_path);
+        if kind == "file" && entry.get("executable").and_then(Value::as_bool).unwrap_or(false) {
+            if let Ok(meta) = fs::metadata(&target) {
+                let mut perms = meta.permissions();
+                perms.set_mode(perms.mode() | 0o111);
+                let _ = fs::set_permissions(&target, perms);
+            }
+        } else if kind == "link"
+            && let Some(link_target) = entry.get("target").and_then(Value::as_str)
+        {
+            if let Some(parent) = target.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = fs::remove_file(&target);
+            let _ = std::os::unix::fs::symlink(link_target, &target);
+        }
+    }
+}
+
+/// Downloads Mojang's official Java 25 runtime (`java-runtime-epsilon` for the current platform:
+/// `windows-x64`, `mac-os-arm64`, `mac-os`, or `linux`) from `java_manifest_url` (or a direct
+/// `.zip` / Adoptium binary URL if not a Mojang `all.json`).
 pub fn download_java_runtime(
     endpoint_url: &str,
     component: &str,
@@ -889,9 +999,16 @@ pub fn download_java_runtime(
             .into_json()
             .map_err(|e| format!("Invalid Java runtime index JSON: {e}"))?;
 
-        let entry = all
-            .pointer(&format!("/windows-x64/{component}/0"))
-            .ok_or_else(|| format!("Component '{component}' not found for windows-x64 in {url}"))?;
+        let platform_keys = java_runtime_platform_keys();
+        let entry = platform_keys
+            .iter()
+            .find_map(|plat| all.pointer(&format!("/{plat}/{component}/0")))
+            .ok_or_else(|| {
+                format!(
+                    "Component '{component}' not found for {} in {url}",
+                    platform_keys.join("/")
+                )
+            })?;
         let version_name = entry
             .pointer("/version/name")
             .and_then(Value::as_str)
@@ -927,15 +1044,17 @@ pub fn download_java_runtime(
         let items = collect_java_runtime_downloads(&rt_manifest, dest_dir);
         run_batch(&items, "Java 25", jobs, cancel, on_progress, on_log)?;
 
-        let java_exe = dest_dir.join("bin").join("java.exe");
-        if !java_exe.is_file() {
-            return Err(format!(
-                "Java download finished, but {} was not found.",
-                java_exe.display()
-            ));
-        }
-        on_log(&format!("[DONE] Java {version_name} ready at {}", dest_dir.display()));
-        return Ok(dest_dir.to_path_buf());
+        #[cfg(unix)]
+        apply_java_manifest_unix_extras(&rt_manifest, dest_dir);
+
+        let resolved = resolve_java_home_dir(dest_dir).ok_or_else(|| {
+            format!(
+                "Java download finished, but bin/java was not found under {}.",
+                dest_dir.display()
+            )
+        })?;
+        on_log(&format!("[DONE] Java {version_name} ready at {}", resolved.display()));
+        return Ok(resolved);
     }
 
     // Otherwise treat URL as a direct zip archive (e.g., Eclipse Adoptium Temurin 25 JRE/JDK).
@@ -993,25 +1112,20 @@ pub fn download_java_runtime(
             }
             let mut dst = File::create(&target).map_err(|e| format!("create {}: {e}", target.display()))?;
             std::io::copy(&mut entry, &mut dst).map_err(|e| format!("extract {}: {e}", target.display()))?;
+            #[cfg(unix)]
+            if let Some(mode) = entry.unix_mode() {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&target, fs::Permissions::from_mode(mode));
+            }
         }
         let pct = 75 + ((i * 25) / total_entries).min(25);
         on_progress("Extracting Java archive", pct, 100);
     }
     let _ = fs::remove_file(&zip_path);
 
-    // Adoptium zips wrap everything in one top-level folder (e.g. `jdk-25.0.x+...-jre/`).
-    let resolved = if dest_dir.join("bin").join("java.exe").is_file() {
-        dest_dir.to_path_buf()
-    } else {
-        fs::read_dir(dest_dir)
-            .ok()
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .find(|p| p.is_dir() && p.join("bin").join("java.exe").is_file())
-            .ok_or_else(|| format!("Extracted archive did not contain bin/java.exe under {}", dest_dir.display()))?
-    };
+    // Adoptium zips wrap everything in one top-level folder (and macOS adds Contents/Home).
+    let resolved = resolve_java_home_dir(dest_dir)
+        .ok_or_else(|| format!("Extracted archive did not contain bin/java under {}", dest_dir.display()))?;
 
     on_log(&format!("[DONE] Java ready at {}", resolved.display()));
     Ok(resolved)
@@ -1171,5 +1285,49 @@ mod tests {
         assert!(!is_file_verified(&file, "0000000000000000000000000000000000000000", Some(15)));
         assert!(!is_file_verified(&file, &digest, Some(16)));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn library_rules_filter_macos_arm64_correctly() {
+        assert!(library_allowed_for_os(
+            &json!({"rules": [{"action": "allow", "os": {"name": "osx"}}]}),
+            "osx",
+            "arm64"
+        ));
+        assert!(!library_allowed_for_os(
+            &json!({"rules": [{"action": "allow", "os": {"name": "windows"}}]}),
+            "osx",
+            "arm64"
+        ));
+        let meta = json!({
+            "libraries": [
+                {
+                    "name": "org.lwjgl:lwjgl:3.4.3:natives-macos-arm64",
+                    "rules": [{"action": "allow", "os": {"name": "osx"}}],
+                    "downloads": {
+                        "artifact": {
+                            "path": "org/lwjgl/lwjgl/3.4.3/lwjgl-3.4.3-natives-macos-arm64.jar",
+                            "url": "https://libraries.minecraft.net/org/lwjgl/lwjgl/3.4.3/lwjgl-3.4.3-natives-macos-arm64.jar",
+                            "sha1": "aaa"
+                        }
+                    }
+                },
+                {
+                    "name": "org.lwjgl:lwjgl:3.4.3:natives-macos-x86_64",
+                    "rules": [{"action": "allow", "os": {"name": "osx"}}],
+                    "downloads": {
+                        "artifact": {
+                            "path": "org/lwjgl/lwjgl/3.4.3/lwjgl-3.4.3-natives-macos-x86_64.jar",
+                            "url": "https://libraries.minecraft.net/org/lwjgl/lwjgl/3.4.3/lwjgl-3.4.3-natives-macos-x86_64.jar",
+                            "sha1": "bbb"
+                        }
+                    }
+                }
+            ]
+        });
+        let root = PathBuf::from("mc_test_mac");
+        let libs = collect_library_downloads(&meta, &root, "osx", "arm64");
+        assert!(libs.iter().any(|i| i.dest.ends_with("lwjgl-3.4.3-natives-macos-arm64.jar")));
+        assert!(!libs.iter().any(|i| i.dest.ends_with("lwjgl-3.4.3-natives-macos-x86_64.jar")));
     }
 }

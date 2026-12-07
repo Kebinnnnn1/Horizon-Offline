@@ -48,6 +48,7 @@ pub fn read_research_lock_pin(build_root: &Path) -> Option<ResearchLockPin> {
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(windows)]
 const ALLOW_LAN_SCRIPT: &str = include_str!("../scripts/allow-lan-firewall.ps1");
 
 /// Best-effort detection of this PC's primary LAN IPv4 address (no packets are sent;
@@ -294,21 +295,46 @@ impl Default for LauncherSettings {
     }
 }
 
+fn user_data_root() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var("HOME")
+            .ok()
+            .map(|h| PathBuf::from(h).join("Library").join("Application Support"))
+    }
+    #[cfg(windows)]
+    {
+        std::env::var("APPDATA").ok().map(PathBuf::from)
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        std::env::var("XDG_DATA_HOME")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var("HOME")
+                    .ok()
+                    .map(|h| PathBuf::from(h).join(".local").join("share"))
+            })
+    }
+}
+
 pub fn app_data_dir() -> PathBuf {
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        return PathBuf::from(appdata).join("horizon-offline");
+    if let Some(root) = user_data_root() {
+        return root.join("horizon-offline");
     }
     PathBuf::from(".").join(".horizon-offline")
 }
 
 pub fn default_game_dir() -> PathBuf {
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        let roaming = PathBuf::from(&appdata).join("horizon");
-        if roaming.is_dir() {
-            return roaming;
+    if let Some(root) = user_data_root() {
+        let std_dir = root.join("horizon");
+        if std_dir.is_dir() || cfg!(target_os = "macos") {
+            return std_dir;
         }
     }
-    if let Ok(profile) = std::env::var("USERPROFILE") {
+    if let Ok(profile) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
         let legacy = PathBuf::from(profile).join("horizon-game");
         if legacy.is_dir() {
             return legacy;
@@ -778,48 +804,78 @@ pub fn format_size_short(bytes: u64) -> String {
     }
 }
 
-fn has_java_exe(dir: &Path) -> bool {
+fn resolve_java_candidate(dir: &Path) -> Option<PathBuf> {
     let bin = if cfg!(windows) { "java.exe" } else { "java" };
-    dir.join("bin").join(bin).is_file()
+    for cand in [
+        dir.to_path_buf(),
+        dir.join("jre.bundle").join("Contents").join("Home"),
+        dir.join("Contents").join("Home"),
+    ] {
+        if cand.join("bin").join(bin).is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+fn has_java_exe(dir: &Path) -> bool {
+    resolve_java_candidate(dir).is_some()
 }
 
 /// Resolves an installed Java 25 runtime directory (custom setting -> downloaded runtime ->
-/// Horizon Launcher runtime -> JAVA_HOME).
+/// Horizon Launcher runtime -> macOS JVM store -> JAVA_HOME).
 pub fn detect_java_home(custom_java_home: &str) -> Option<PathBuf> {
     if !custom_java_home.trim().is_empty() {
         let p = PathBuf::from(custom_java_home.trim());
-        if has_java_exe(&p) {
-            return Some(p);
+        if let Some(found) = resolve_java_candidate(&p) {
+            return Some(found);
         }
     }
 
     let managed = default_java_runtime_dir();
-    if has_java_exe(&managed) {
-        return Some(managed);
+    if let Some(found) = resolve_java_candidate(&managed) {
+        return Some(found);
     }
     if let Ok(rd) = fs::read_dir(&managed) {
         for entry in rd.flatten().map(|e| e.path()) {
-            if entry.is_dir() && has_java_exe(&entry) {
-                return Some(entry);
+            if entry.is_dir()
+                && let Some(found) = resolve_java_candidate(&entry)
+            {
+                return Some(found);
             }
         }
     }
 
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        let launcher_rt = PathBuf::from(appdata)
+    if let Some(root) = user_data_root() {
+        let launcher_rt = root
             .join("horizon-launcher")
             .join("minecraft")
             .join("runtime")
             .join("java-runtime-epsilon");
-        if has_java_exe(&launcher_rt) {
-            return Some(launcher_rt);
+        if let Some(found) = resolve_java_candidate(&launcher_rt) {
+            return Some(found);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let jvms = Path::new("/Library/Java/JavaVirtualMachines");
+        if let Ok(rd) = fs::read_dir(jvms) {
+            let mut dirs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+            dirs.sort();
+            dirs.reverse();
+            for entry in dirs {
+                if let Some(found) = resolve_java_candidate(&entry) {
+                    return Some(found);
+                }
+            }
         }
     }
 
     if let Ok(jh) = std::env::var("JAVA_HOME") {
         let p = PathBuf::from(jh);
-        if has_java_exe(&p) {
-            return Some(p);
+        if let Some(found) = resolve_java_candidate(&p) {
+            return Some(found);
         }
     }
 
@@ -872,7 +928,14 @@ pub fn open_folder_in_explorer(path: &Path) -> Result<(), String> {
             .spawn()
             .map_err(|e| format!("Failed to open {}: {e}", clean.display()))?;
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(&clean)
+            .spawn()
+            .map_err(|e| format!("Failed to open {}: {e}", clean.display()))?;
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         let _ = Command::new("xdg-open").arg(&clean).spawn();
     }
@@ -981,16 +1044,37 @@ pub fn download_horizon_engine(
                 File::create(&target).map_err(|e| format!("create {}: {e}", target.display()))?;
             std::io::copy(&mut entry, &mut dst)
                 .map_err(|e| format!("extract {}: {e}", target.display()))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if let Some(mode) = entry.unix_mode() {
+                    let _ = fs::set_permissions(&target, fs::Permissions::from_mode(mode));
+                }
+                let fname = target.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                if matches!(
+                    fname,
+                    "horizon-client" | "horizon-prepare" | "horizon-server" | "horizon-ctl"
+                ) || fname.ends_with(".dylib")
+                    || fname.ends_with(".so")
+                {
+                    let _ = fs::set_permissions(&target, fs::Permissions::from_mode(0o755));
+                }
+            }
         }
         let frac = 0.80 + (i as f32 / total_entries as f32) * 0.20;
         on_progress("Extracting Horizon Engine...", frac);
     }
     let _ = fs::remove_file(&zip_path);
 
-    let exe = dest_dir.join("horizon-client.exe");
+    let exe_name = if cfg!(windows) {
+        "horizon-client.exe"
+    } else {
+        "horizon-client"
+    };
+    let exe = dest_dir.join(exe_name);
     if !exe.is_file() {
         return Err(format!(
-            "Extracted archive did not contain horizon-client.exe in {}",
+            "Extracted archive did not contain {exe_name} in {}",
             dest_dir.display()
         ));
     }
@@ -1162,24 +1246,31 @@ pub fn discover_horizon_builds(custom_dir: &str, app_dir: &Path) -> Vec<HorizonB
         }
     }
 
-    // Bundled runtime shipped inside the Inno Setup installer ({app}/horizon)
+    // Bundled runtime shipped inside the installer ({app}/horizon or macOS .app/Contents/Resources/horizon)
     let bundled = app_dir.join("horizon");
     if bundled.is_dir() {
         push(inspect_build_folder(&bundled, "bundled", None, "Bundled"));
     }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(contents_dir) = app_dir.parent() {
+            let mac_res = contents_dir.join("Resources").join("horizon");
+            if mac_res.is_dir() {
+                push(inspect_build_folder(&mac_res, "bundled", None, "Bundled"));
+            }
+        }
+    }
     push(inspect_build_folder(app_dir, "bundled", None, "Bundled"));
 
-    // Downloaded engine inside %APPDATA%\horizon-offline\engine
+    // Downloaded engine inside app_data_dir()/engine
     let downloaded_engine = default_engine_dir();
     if downloaded_engine.is_dir() {
         push(inspect_build_folder(&downloaded_engine, "downloaded", None, "Installed"));
     }
 
-    // Official Horizon Launcher versions (%APPDATA%\horizon-launcher\versions)
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        let versions_dir = PathBuf::from(appdata)
-            .join("horizon-launcher")
-            .join("versions");
+    // Official Horizon Launcher versions (%APPDATA% or ~/Library/Application Support)
+    if let Some(root) = user_data_root() {
+        let versions_dir = root.join("horizon-launcher").join("versions");
         if let Ok(rd) = fs::read_dir(&versions_dir) {
             let mut dirs: Vec<PathBuf> = rd
                 .flatten()
@@ -1216,7 +1307,7 @@ pub fn discover_horizon_builds(custom_dir: &str, app_dir: &Path) -> Vec<HorizonB
         }
     }
 
-    if let Ok(profile) = std::env::var("USERPROFILE") {
+    if let Ok(profile) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
         let checkout = PathBuf::from(profile).join("Desktop").join("Horizon");
         if checkout.is_dir() {
             push(inspect_build_folder(&checkout, "checkout", None, "Checkout"));
@@ -1453,6 +1544,7 @@ pub fn apply_performance_preset(
 ) -> Result<String, String> {
     fs::create_dir_all(game_dir).map_err(|e| format!("mkdir {}: {e}", game_dir.display()))?;
     let api_val = match graphics_api.trim().to_ascii_lowercase().as_str() {
+        "metal" => Some("metal"),
         "dx12" => Some("dx12"),
         "vulkan" => Some("vulkan"),
         "opengl" => Some("opengl"),
@@ -1641,6 +1733,7 @@ pub fn ensure_first_launch_ready(
             ("msaa4x", "false"),
         ];
         match graphics_api.trim().to_ascii_lowercase().as_str() {
+            "metal" => init.push(("graphicsApi", "metal")),
             "dx12" => init.push(("graphicsApi", "dx12")),
             "vulkan" => init.push(("graphicsApi", "vulkan")),
             "opengl" => init.push(("graphicsApi", "opengl")),
@@ -1662,6 +1755,7 @@ pub fn gpu_adapter_env_value(gpu_adapter: &str) -> Option<&'static str> {
 
 pub fn graphics_api_env_value(graphics_api: &str) -> Option<&'static str> {
     match graphics_api.trim().to_ascii_lowercase().as_str() {
+        "metal" => Some("metal"),
         "dx12" => Some("dx12"),
         "vulkan" => Some("vulkan"),
         "opengl" => Some("opengl"),
@@ -1914,15 +2008,18 @@ pub fn delete_all_engines(app_dir: &Path) -> Result<usize, String> {
     let mut removed = 0usize;
     let mut errors = Vec::new();
 
+    let exe_name = if cfg!(windows) {
+        "horizon-client.exe"
+    } else {
+        "horizon-client"
+    };
     let mut targets: Vec<PathBuf> = vec![default_engine_dir()];
     let bundled = app_dir.join("horizon");
-    if bundled.is_dir() && bundled.join("horizon-client.exe").is_file() {
+    if bundled.is_dir() && bundled.join(exe_name).is_file() {
         targets.push(bundled);
     }
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        let versions_dir = PathBuf::from(appdata)
-            .join("horizon-launcher")
-            .join("versions");
+    if let Some(root) = user_data_root() {
+        let versions_dir = root.join("horizon-launcher").join("versions");
         if let Ok(rd) = fs::read_dir(&versions_dir) {
             for entry in rd.flatten() {
                 let p = entry.path();
@@ -1968,7 +2065,7 @@ pub fn run_horizon_prepare(
         .prepare_exe
         .as_ref()
         .filter(|p| p.is_file())
-        .ok_or_else(|| "horizon-prepare.exe was not found next to the selected Horizon build.".to_owned())?;
+        .ok_or_else(|| "horizon-prepare was not found next to the selected Horizon build.".to_owned())?;
     fs::create_dir_all(output_dir).map_err(|e| format!("mkdir {}: {e}", output_dir.display()))?;
 
     // Always verify (and self-heal if anything is missing or mismatched) every file required by

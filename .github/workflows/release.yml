@@ -11,7 +11,11 @@ on:
         required: false
         default: "0.1.0"
       engine_url:
-        description: "Optional URL to horizon-engine-windows-x64.zip to bundle horizon-client.exe into the installer"
+        description: "Optional URL to horizon-engine-windows-x64.zip to bundle horizon-client.exe into the Windows installer"
+        required: false
+        default: ""
+      engine_url_macos:
+        description: "Optional URL to horizon-engine-macos.zip to bundle horizon-client into the macOS .app/.dmg"
         required: false
         default: ""
 
@@ -172,3 +176,118 @@ jobs:
             installer/Output/Horizon-Offline-Setup-${{ steps.version.outputs.value }}.exe
             target/release/HorizonOffline.exe
             installer/Output/SHA256SUMS.txt
+
+  build-macos:
+    name: Build Universal macOS Horizon Offline (.app & .dmg)
+    runs-on: macos-14
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain (Apple Silicon + Intel)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        run: |
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            ver="${GITHUB_REF_NAME#v}"
+          elif [[ -n "${{ inputs.version }}" ]]; then
+            ver="${{ inputs.version }}"
+            ver="${ver#v}"
+          else
+            ver="0.1.0"
+          fi
+          echo "value=${ver}" >> "$GITHUB_OUTPUT"
+          echo "Building Horizon Offline v${ver} for macOS (Universal)"
+
+      - name: Run Rust unit tests on macOS
+        shell: bash
+        run: cargo test --verbose
+
+      - name: Build Universal macOS HorizonOffline binary (arm64 + x86_64)
+        shell: bash
+        env:
+          INPUT_ENGINE_URL_MACOS: ${{ inputs.engine_url_macos }}
+          SECRET_ENGINE_URL_MACOS: ${{ secrets.HORIZON_ENGINE_URL_MACOS }}
+          VAR_ENGINE_URL_MACOS: ${{ vars.HORIZON_ENGINE_URL_MACOS }}
+        run: |
+          url="${INPUT_ENGINE_URL_MACOS:-${SECRET_ENGINE_URL_MACOS:-${VAR_ENGINE_URL_MACOS:-}}}"
+          if [[ -n "$url" ]]; then
+            export HORIZON_ENGINE_URL="$url"
+          fi
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          mkdir -p target/universal
+          lipo -create \
+            target/aarch64-apple-darwin/release/HorizonOffline \
+            target/x86_64-apple-darwin/release/HorizonOffline \
+            -output target/universal/HorizonOffline
+          lipo -info target/universal/HorizonOffline
+
+      - name: Fetch optional macOS Horizon engine bundle
+        id: macos_engine
+        shell: bash
+        env:
+          INPUT_ENGINE_URL_MACOS: ${{ inputs.engine_url_macos }}
+          SECRET_ENGINE_URL_MACOS: ${{ secrets.HORIZON_ENGINE_URL_MACOS }}
+          VAR_ENGINE_URL_MACOS: ${{ vars.HORIZON_ENGINE_URL_MACOS }}
+        run: |
+          url="${INPUT_ENGINE_URL_MACOS:-${SECRET_ENGINE_URL_MACOS:-${VAR_ENGINE_URL_MACOS:-}}}"
+          if [[ -z "$url" ]]; then
+            echo "No macOS engine bundle configured; building standalone macOS launcher."
+            echo "engine_dir=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          mkdir -p dist/macos-engine
+          curl -fsSL "$url" -o dist/horizon-engine-macos.zip
+          unzip -q -o dist/horizon-engine-macos.zip -d dist/macos-engine
+          rm -f dist/horizon-engine-macos.zip
+          if [[ ! -f "dist/macos-engine/horizon-client" ]]; then
+            echo "ERROR: Downloaded macOS engine archive did not contain horizon-client at its root." >&2
+            exit 1
+          fi
+          echo "engine_dir=dist/macos-engine" >> "$GITHUB_OUTPUT"
+
+      - name: Package macOS .app bundle and .dmg installer
+        shell: bash
+        run: |
+          chmod +x scripts/package-macos.sh
+          ./scripts/package-macos.sh \
+            "${{ steps.version.outputs.value }}" \
+            "target/universal/HorizonOffline" \
+            "${{ steps.macos_engine.outputs.engine_dir }}"
+
+      - name: Upload macOS build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Horizon-Offline-${{ steps.version.outputs.value }}-macOS
+          path: |
+            dist/macos/Horizon-Offline-${{ steps.version.outputs.value }}-macOS-universal.dmg
+            dist/macos/Horizon-Offline-${{ steps.version.outputs.value }}-macOS-universal.zip
+            dist/macos/SHA256SUMS-macos.txt
+
+      - name: Publish macOS assets to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/macos/Horizon-Offline-${{ steps.version.outputs.value }}-macOS-universal.dmg
+            dist/macos/Horizon-Offline-${{ steps.version.outputs.value }}-macOS-universal.zip
+            dist/macos/SHA256SUMS-macos.txt

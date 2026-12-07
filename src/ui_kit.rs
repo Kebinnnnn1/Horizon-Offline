@@ -197,12 +197,19 @@ pub fn with_alpha(c: Color32, alpha: u8) -> Color32 {
 }
 
 pub fn configure_theme_and_fonts(ctx: &egui::Context) {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         let mut fonts = FontDefinitions::default();
+        #[cfg(windows)]
         let ui_candidates = [
             r"C:\Windows\Fonts\SegUIVar.ttf",
             r"C:\Windows\Fonts\segoeui.ttf",
+        ];
+        #[cfg(target_os = "macos")]
+        let ui_candidates = [
+            "/System/Library/Fonts/SFNS.ttf",
+            "/System/Library/Fonts/SFCompact.ttf",
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
         ];
         if let Some(bytes) = ui_candidates.iter().find_map(|p| std::fs::read(p).ok()) {
             fonts
@@ -212,9 +219,15 @@ pub fn configure_theme_and_fonts(ctx: &egui::Context) {
                 fam.insert(0, "native_ui".to_owned());
             }
         }
+        #[cfg(windows)]
         let mono_candidates = [
             r"C:\Windows\Fonts\CascadiaMono.ttf",
             r"C:\Windows\Fonts\consola.ttf",
+        ];
+        #[cfg(target_os = "macos")]
+        let mono_candidates = [
+            "/System/Library/Fonts/SFNSMono.ttf",
+            "/System/Library/Fonts/Supplemental/Andale Mono.ttf",
         ];
         if let Some(bytes) = mono_candidates.iter().find_map(|p| std::fs::read(p).ok()) {
             fonts
@@ -280,6 +293,7 @@ pub fn configure_theme_and_fonts(ctx: &egui::Context) {
 
 // ── Frameless Edge Resize & Drawn Vector Window Controls ────────────────────
 
+#[allow(dead_code)]
 pub fn handle_frameless_resize(ctx: &egui::Context) {
     let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
     if is_max {
@@ -316,6 +330,7 @@ pub fn handle_frameless_resize(ctx: &egui::Context) {
 }
 
 #[derive(Clone, Copy)]
+#[allow(dead_code)]
 pub enum WinCtrl {
     Minimize,
     Maximize(bool),
@@ -323,6 +338,7 @@ pub enum WinCtrl {
 }
 
 /// Crisp vector-drawn `—` / `□` / `×` controls with asymmetric press feedback.
+#[allow(dead_code)]
 pub fn window_ctrl_btn(
     ui: &mut Ui,
     springs: &mut SpringBank,
