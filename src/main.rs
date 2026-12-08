@@ -16,16 +16,16 @@ use eframe::egui::{
     Sense, Stroke, TextureHandle, Vec2, ViewportCommand,
 };
 use horizon::{
-    HorizonBuild, LauncherSettings, ModInfo, PINNED_MC_VERSION, ResourcePackInfo, ShaderPackInfo,
-    SkinEntry, check_lan_firewall_ready, closest_existing_dir, configure_lan_firewall,
-    decode_valid_skin_png, default_engine_dir, default_java_runtime_dir, default_resources_dir,
-    default_skins_dir, delete_all_engines, detect_java_home, detect_lan_ipv4,
-    discover_horizon_builds, download_horizon_engine, exe_dir, format_size_short, has_prepared_resources,
-    import_resource_pack, import_shader_pack, import_skin_png, launch_horizon_client,
-    load_settings, open_folder_in_explorer, read_research_lock_pin, redact_endpoints,
-    run_horizon_prepare, save_settings, scan_installed_mods, scan_resource_packs,
-    scan_saved_skins, scan_shader_packs, set_mod_enabled, set_picked_shader_pack,
-    set_resource_pack_enabled,
+    HorizonBuild, LaunchOptions, LauncherSettings, ModInfo, PINNED_MC_VERSION, ResourcePackInfo,
+    ShaderPackInfo, SkinEntry, apply_performance_preset, check_lan_firewall_ready,
+    closest_existing_dir, configure_lan_firewall, decode_valid_skin_png, default_engine_dir,
+    default_java_runtime_dir, default_resources_dir, default_skins_dir, delete_all_engines,
+    detect_java_home, detect_lan_ipv4, discover_horizon_builds, download_horizon_engine, exe_dir,
+    format_size_short, has_prepared_resources, import_resource_pack, import_shader_pack,
+    import_skin_png, launch_horizon_client, load_settings, open_folder_in_explorer,
+    read_latest_crash_summary, read_research_lock_pin, redact_endpoints, run_horizon_prepare,
+    save_settings, scan_installed_mods, scan_resource_packs, scan_saved_skins, scan_shader_packs,
+    set_mod_enabled, set_picked_shader_pack, set_resource_pack_enabled,
 };
 use lan_sync::{
     DiscoveredHost, LAN_SYNC_PORT, LanModHost, LanModManifest, ModSyncDiff, apply_mod_sync,
@@ -670,7 +670,7 @@ impl HorizonOfflineApp {
         });
     }
 
-    fn launch_game(&mut self) {
+    fn launch_game(&mut self, ctx: &egui::Context) {
         self.save_current_settings();
         let Some(build) = self.current_build().cloned() else {
             Self::set_status(&self.shared, "Download Horizon engine first", Some(0.0));
@@ -685,9 +685,8 @@ impl HorizonOfflineApp {
         let skin = (!self.settings.skin_path.trim().is_empty())
             .then(|| PathBuf::from(self.settings.skin_path.trim()));
 
-        // Wire LAN Multiplayer Skin Sync (`HORIZON_API_DISCOVERY` + skin registration/upload)
-        let mut api_discovery_url: Option<String> = None;
-        if let Some(host) = &self.lan_host {
+        // Resolve LAN host target before spawning background launch worker (never block UI thread!)
+        let host_authority = self.lan_host.as_ref().map(|host| {
             let ip = self
                 .shared
                 .lock()
@@ -695,25 +694,10 @@ impl HorizonOfflineApp {
                 .and_then(|g| g.lan_ip.clone())
                 .or_else(detect_lan_ipv4)
                 .unwrap_or_else(|| "127.0.0.1".to_owned());
-            let authority = format!("{ip}:{}", host.port);
-            if let Some(skin_p) = skin.as_deref()
-                && let Ok(bytes) = std::fs::read(skin_p)
-            {
-                match register_lan_skin(
-                    &game_dir,
-                    &authority,
-                    &self.settings.username,
-                    &bytes,
-                    self.settings.skin_slim,
-                ) {
-                    Ok(_) => Self::push_log(&self.shared, "[OK] Registered host custom skin for LAN multiplayer."),
-                    Err(e) => Self::push_log(&self.shared, format!("[WARN] Host LAN skin register: {e}")),
-                }
-            }
-            api_discovery_url = Some(format!("http://{authority}/discovery.json"));
-        } else {
-            let remote_host = self
-                .discovered_lan_hosts
+            format!("{ip}:{}", host.port)
+        });
+        let remote_host = if host_authority.is_none() {
+            self.discovered_lan_hosts
                 .lock()
                 .ok()
                 .and_then(|g| g.first().map(|h| (h.ip.clone(), h.port)))
@@ -727,65 +711,176 @@ impl HorizonOfflineApp {
                             (srv.split(':').next().unwrap_or("").trim().to_owned(), LAN_SYNC_PORT)
                         })
                     }
-                });
-            if let Some((rip, rport)) = remote_host
+                })
+        } else {
+            None
+        };
+
+        let mut opts = LaunchOptions {
+            build,
+            game_dir,
+            resources_dir: res,
+            username: self.settings.username.clone(),
+            fullscreen: self.settings.fullscreen,
+            server_address: self.settings.server_address.clone(),
+            extra_args: self.settings.extra_args.clone(),
+            skin_path: skin,
+            skin_slim: self.settings.skin_slim,
+            api_discovery_url: None,
+            graphics_api: self.settings.graphics_api.clone(),
+            gpu_adapter: self.settings.gpu_adapter.clone(),
+            disable_hdr: self.settings.disable_hdr,
+        };
+        let minimize_on_launch = self.settings.minimize_on_launch;
+        let shared = Arc::clone(&self.shared);
+        let ctx_bg = ctx.clone();
+
+        Self::set_status(&self.shared, "Launching Horizon...", Some(0.65));
+
+        thread::spawn(move || {
+            // 1. Register/upload LAN skin off the UI thread so Play Offline never freezes
+            if let Some(authority) = host_authority {
+                if let Some(skin_p) = opts.skin_path.as_deref()
+                    && let Ok(bytes) = std::fs::read(skin_p)
+                {
+                    match register_lan_skin(
+                        &opts.game_dir,
+                        &authority,
+                        &opts.username,
+                        &bytes,
+                        opts.skin_slim,
+                    ) {
+                        Ok(_) => Self::push_log(
+                            &shared,
+                            "[OK] Registered host custom skin for LAN multiplayer.",
+                        ),
+                        Err(e) => {
+                            Self::push_log(&shared, format!("[WARN] Host LAN skin register: {e}"))
+                        }
+                    }
+                }
+                opts.api_discovery_url = Some(format!("http://{authority}/discovery.json"));
+            } else if let Some((rip, rport)) = remote_host
                 && !rip.is_empty()
             {
-                if let Some(skin_p) = skin.as_deref()
+                if let Some(skin_p) = opts.skin_path.as_deref()
                     && skin_p.is_file()
                 {
                     match upload_skin_to_lan_host(
                         &rip,
                         rport,
-                        &self.settings.username,
+                        &opts.username,
                         skin_p,
-                        self.settings.skin_slim,
+                        opts.skin_slim,
                     ) {
                         Ok(()) => Self::push_log(
-                            &self.shared,
+                            &shared,
                             format!("[OK] Uploaded custom skin to LAN host {rip}."),
                         ),
                         Err(e) => Self::push_log(
-                            &self.shared,
+                            &shared,
                             format!("[WARN] Could not upload skin to LAN host: {e}"),
                         ),
                     }
                 }
-                api_discovery_url = Some(format!("http://{rip}:{rport}/discovery.json"));
+                opts.api_discovery_url = Some(format!("http://{rip}:{rport}/discovery.json"));
             }
-        }
 
-        match launch_horizon_client(
-            &build,
-            &game_dir,
-            res.as_deref(),
-            &self.settings.username,
-            self.settings.fullscreen,
-            &self.settings.server_address,
-            &self.settings.extra_args,
-            skin.as_deref(),
-            self.settings.skin_slim,
-            api_discovery_url.as_deref(),
-        ) {
-            Ok(()) => {
-                let name = horizon::sanitize_username(&self.settings.username);
-                let skin_note = skin
-                    .as_ref()
-                    .filter(|p| p.is_file())
-                    .and_then(|p| p.file_name())
-                    .map(|n| format!(" with skin {}", n.to_string_lossy()))
-                    .unwrap_or_default();
-                Self::push_log(
-                    &self.shared,
-                    format!("[LAUNCH] Started {} offline as {name}{skin_note}", build.client_exe.display()),
-                );
-                Self::set_status(&self.shared, format!("Playing offline as {name}"), Some(1.0));
+            // 2. Spawn Horizon client
+            let mut child = match launch_horizon_client(&opts) {
+                Ok(c) => c,
+                Err(err) => {
+                    Self::push_log(&shared, format!("[ERROR] {err}"));
+                    Self::set_status(&shared, format!("Launch failed: {err}"), Some(0.0));
+                    ctx_bg.request_repaint();
+                    return;
+                }
+            };
+
+            let name = horizon::sanitize_username(&opts.username);
+            let skin_note = opts
+                .skin_path
+                .as_ref()
+                .filter(|p| p.is_file())
+                .and_then(|p| p.file_name())
+                .map(|n| format!(" with skin {}", n.to_string_lossy()))
+                .unwrap_or_default();
+            Self::push_log(
+                &shared,
+                format!(
+                    "[LAUNCH] Started {} offline as {name}{skin_note}",
+                    opts.build.client_exe.display()
+                ),
+            );
+            Self::set_status(&shared, format!("Playing offline as {name}"), Some(1.0));
+            if minimize_on_launch {
+                ctx_bg.send_viewport_cmd(ViewportCommand::Minimized(true));
             }
-            Err(err) => {
-                Self::push_log(&self.shared, format!("[ERROR] {err}"));
-                Self::set_status(&self.shared, format!("Launch failed: {err}"), Some(0.0));
+            ctx_bg.request_repaint();
+
+            // 3. First-launch crash watchdog (6s): if Horizon exits early with an error on
+            // Auto/Vulkan (common on Optimus / cold-start laptop GPUs), auto-retry once with DX12!
+            let start = std::time::Instant::now();
+            while start.elapsed() < std::time::Duration::from_secs(6) {
+                thread::sleep(std::time::Duration::from_millis(350));
+                match child.try_wait() {
+                    Ok(Some(status)) => {
+                        if status.success() {
+                            return;
+                        }
+                        let detail = read_latest_crash_summary(&opts.game_dir)
+                            .unwrap_or_else(|| format!("exit status {status}"));
+                        Self::push_log(
+                            &shared,
+                            format!("[WARN] Horizon closed right after launch ({detail})."),
+                        );
+                        let can_dx12_retry = matches!(
+                            opts.graphics_api.trim().to_ascii_lowercase().as_str(),
+                            "auto" | "vulkan" | ""
+                        );
+                        if can_dx12_retry {
+                            Self::push_log(
+                                &shared,
+                                "[INFO] Auto-retrying launch with DirectX 12 compatibility mode...",
+                            );
+                            Self::set_status(
+                                &shared,
+                                "First launch crashed — retrying with DirectX 12...",
+                                Some(0.8),
+                            );
+                            let mut retry_opts = opts.clone();
+                            retry_opts.graphics_api = "dx12".to_owned();
+                            retry_opts.disable_hdr = true;
+                            match launch_horizon_client(&retry_opts) {
+                                Ok(_) => {
+                                    Self::push_log(
+                                        &shared,
+                                        "[OK] Relaunched Horizon with DirectX 12 (tip: select DirectX 12 in Settings > Performance).",
+                                    );
+                                    Self::set_status(
+                                        &shared,
+                                        format!("Playing offline as {name} (DX12)"),
+                                        Some(1.0),
+                                    );
+                                }
+                                Err(err) => {
+                                    ctx_bg.send_viewport_cmd(ViewportCommand::Minimized(false));
+                                    Self::push_log(&shared, format!("[ERROR] DX12 retry failed: {err}"));
+                                    Self::set_status(&shared, format!("Launch crashed: {detail}"), Some(0.0));
+                                }
+                            }
+                        } else {
+                            ctx_bg.send_viewport_cmd(ViewportCommand::Minimized(false));
+                            Self::set_status(&shared, format!("Launch crashed: {detail}"), Some(0.0));
+                        }
+                        ctx_bg.request_repaint();
+                        return;
+                    }
+                    Ok(None) => {}
+                    Err(_) => return,
+                }
             }
-        }
+        });
     }
 
     // ── Play Tab ────────────────────────────────────────────────────────────
@@ -1070,7 +1165,7 @@ impl HorizonOfflineApp {
             self.refresh_builds();
         }
         if do_launch {
-            self.launch_game();
+            self.launch_game(ctx);
         } else if do_engine || act_engine {
             self.spawn_download_engine(ctx.clone());
         } else if do_prepare || act_prepare {
@@ -2528,6 +2623,148 @@ impl HorizonOfflineApp {
                 });
 
                 ui.add_space(12.0);
+                section_caption(ui, "Performance & Laptop Optimization");
+                let mut do_apply_preset = false;
+                grouped_card().show(ui, |ui| {
+                    ui.add_space(5.0);
+                    let row = SplitRow::new(ui, 30.0, 108.0);
+                    row.left(ui, |ui, left_w| {
+                        left_label(ui, label_w, RichText::new("Graphics preset").size(12.5).color(TEXT_SECONDARY));
+                        let combo_w = (left_w - label_w - 14.0).clamp(140.0, 240.0);
+                        let preset_label = match self.settings.performance_preset.as_str() {
+                            "laptop" => "Laptop / 2 GB VRAM (60 FPS)",
+                            "ultra_low" => "Ultra-Low / Potato (Max FPS)",
+                            "balanced" => "Balanced Desktop",
+                            _ => "Default (Keep In-Game)",
+                        };
+                        egui::ComboBox::from_id_salt("settings_perf_preset")
+                            .width(combo_w)
+                            .selected_text(preset_label)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.settings.performance_preset, "default".to_owned(), "Default (Keep In-Game)");
+                                ui.selectable_value(&mut self.settings.performance_preset, "laptop".to_owned(), "Laptop / 2 GB VRAM (60 FPS)");
+                                ui.selectable_value(&mut self.settings.performance_preset, "ultra_low".to_owned(), "Ultra-Low / Potato (Max FPS)");
+                                ui.selectable_value(&mut self.settings.performance_preset, "balanced".to_owned(), "Balanced Desktop");
+                            });
+                    });
+                    row.right(ui, |ui| {
+                        if ios_button(
+                            ui,
+                            &mut self.springs,
+                            "settings_apply_preset",
+                            "Apply Preset",
+                            ButtonTone::Chip,
+                            Vec2::new(102.0, 26.0),
+                            true,
+                        )
+                        .clicked()
+                        {
+                            do_apply_preset = true;
+                        }
+                    });
+                    ui.add_space(5.0);
+                    hairline_divider(ui);
+
+                    ui.add_space(5.0);
+                    ui.horizontal(|ui| {
+                        left_label(ui, label_w, RichText::new("Graphics API").size(12.5).color(TEXT_SECONDARY));
+                        let api_label = match self.settings.graphics_api.as_str() {
+                            "dx12" => "DirectX 12 (Best for Laptops)",
+                            "vulkan" => "Vulkan",
+                            "opengl" => "OpenGL (Legacy)",
+                            _ => "Auto (Vulkan + DX12 Fallback)",
+                        };
+                        egui::ComboBox::from_id_salt("settings_gfx_api")
+                            .width(220.0)
+                            .selected_text(api_label)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.settings.graphics_api, "auto".to_owned(), "Auto (Vulkan + DX12 Fallback)");
+                                ui.selectable_value(&mut self.settings.graphics_api, "dx12".to_owned(), "DirectX 12 (Best for Laptops)");
+                                ui.selectable_value(&mut self.settings.graphics_api, "vulkan".to_owned(), "Vulkan");
+                                ui.selectable_value(&mut self.settings.graphics_api, "opengl".to_owned(), "OpenGL (Legacy)");
+                            });
+                    });
+                    ui.add_space(5.0);
+                    hairline_divider(ui);
+
+                    ui.add_space(5.0);
+                    ui.horizontal(|ui| {
+                        left_label(ui, label_w, RichText::new("GPU preference").size(12.5).color(TEXT_SECONDARY));
+                        let gpu_label = match self.settings.gpu_adapter.as_str() {
+                            "intel" => "Intel (Iris Xe / Integrated)",
+                            "nvidia" => "NVIDIA (GeForce)",
+                            "amd" => "AMD (Radeon)",
+                            _ => "Auto (System Default)",
+                        };
+                        egui::ComboBox::from_id_salt("settings_gpu_pref")
+                            .width(220.0)
+                            .selected_text(gpu_label)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.settings.gpu_adapter, "auto".to_owned(), "Auto (System Default)");
+                                ui.selectable_value(&mut self.settings.gpu_adapter, "intel".to_owned(), "Intel (Iris Xe / Integrated)");
+                                ui.selectable_value(&mut self.settings.gpu_adapter, "nvidia".to_owned(), "NVIDIA (GeForce)");
+                                ui.selectable_value(&mut self.settings.gpu_adapter, "amd".to_owned(), "AMD (Radeon)");
+                            });
+                    });
+                    ui.add_space(5.0);
+                    hairline_divider(ui);
+
+                    ui.add_space(5.0);
+                    ui.horizontal(|ui| {
+                        left_label(ui, label_w, RichText::new("Disable HDR").size(12.5).color(TEXT_SECONDARY));
+                        ios_toggle(ui, &mut self.springs, "settings_no_hdr", &mut self.settings.disable_hdr);
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new("Saves GPU memory & prevents scRGB lag on non-HDR screens")
+                                .size(11.5)
+                                .color(TEXT_TERTIARY),
+                        );
+                    });
+                    ui.add_space(5.0);
+                    hairline_divider(ui);
+
+                    ui.add_space(5.0);
+                    ui.horizontal(|ui| {
+                        left_label(ui, label_w, RichText::new("Minimize on play").size(12.5).color(TEXT_SECONDARY));
+                        ios_toggle(ui, &mut self.springs, "settings_min_play", &mut self.settings.minimize_on_launch);
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new("Frees launcher GPU/VRAM while Horizon is running")
+                                .size(11.5)
+                                .color(TEXT_TERTIARY),
+                        );
+                    });
+                    ui.add_space(5.0);
+                });
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("Tip: On 2 GB VRAM laptops (e.g. MX330 + Intel Iris Xe), apply Laptop / 2 GB VRAM preset + DirectX 12 + Intel GPU.")
+                        .size(11.5)
+                        .color(TEXT_TERTIARY),
+                );
+
+                if do_apply_preset {
+                    let game_dir = PathBuf::from(&self.settings.game_dir);
+                    self.save_current_settings();
+                    match apply_performance_preset(
+                        &game_dir,
+                        &self.settings.performance_preset,
+                        &self.settings.graphics_api,
+                    ) {
+                        Ok(msg) => {
+                            self.refresh_packs();
+                            self.settings_notice = Some((msg.clone(), false));
+                            Self::push_log(&self.shared, format!("[OK] {msg}"));
+                            Self::set_status(&self.shared, "Performance preset applied", None);
+                        }
+                        Err(err) => {
+                            self.settings_notice = Some((err.clone(), true));
+                            Self::push_log(&self.shared, format!("[ERROR] {err}"));
+                        }
+                    }
+                }
+
+                ui.add_space(12.0);
                 section_caption(ui, "Maintenance");
                 let mut do_delete_engines = false;
                 grouped_card().show(ui, |ui| {
@@ -2635,14 +2872,20 @@ impl HorizonOfflineApp {
 
 impl eframe::App for HorizonOfflineApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Low-end optimization: skip UI rendering & spring ticks while minimized (0% GPU/CPU while playing)
+        if ctx.input(|i| i.viewport().minimized.unwrap_or(false)) {
+            return;
+        }
         handle_frameless_resize(ctx);
 
+        let want_logs = self.show_logs;
         let (busy, status, progress, logs_snapshot, needs_refresh, prepared_dir, downloaded_java) = {
             if let Ok(mut g) = self.shared.lock() {
                 let nr = std::mem::take(&mut g.needs_refresh);
                 let pd = g.last_prepared_dir.take();
                 let jh = g.last_java_home.take();
-                (g.busy, g.status.clone(), g.progress, g.logs.clone(), nr, pd, jh)
+                let logs = if want_logs { g.logs.clone() } else { Vec::new() };
+                (g.busy, g.status.clone(), g.progress, logs, nr, pd, jh)
             } else {
                 (false, String::new(), 0.0, Vec::new(), false, None, None)
             }
@@ -3156,6 +3399,7 @@ fn main() -> eframe::Result<()> {
 
     let options = eframe::NativeOptions {
         viewport,
+        multisampling: 0,
         ..Default::default()
     };
     eframe::run_native(

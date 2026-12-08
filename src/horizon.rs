@@ -219,6 +219,18 @@ fn is_default_java_url(v: &str) -> bool {
     v.trim().is_empty() || v == DEFAULT_JAVA_RUNTIME_URL
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_preset() -> String {
+    "default".to_owned()
+}
+
+fn default_auto() -> String {
+    "auto".to_owned()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LauncherSettings {
@@ -241,6 +253,16 @@ pub struct LauncherSettings {
     pub download_jobs: usize,
     pub skin_path: String,
     pub skin_slim: bool,
+    #[serde(default = "default_preset")]
+    pub performance_preset: String,
+    #[serde(default = "default_auto")]
+    pub graphics_api: String,
+    #[serde(default = "default_auto")]
+    pub gpu_adapter: String,
+    #[serde(default = "default_true")]
+    pub disable_hdr: bool,
+    #[serde(default = "default_true")]
+    pub minimize_on_launch: bool,
 }
 
 impl Default for LauncherSettings {
@@ -263,6 +285,11 @@ impl Default for LauncherSettings {
             download_jobs: 12,
             skin_path: String::new(),
             skin_slim: false,
+            performance_preset: default_preset(),
+            graphics_api: default_auto(),
+            gpu_adapter: default_auto(),
+            disable_hdr: true,
+            minimize_on_launch: true,
         }
     }
 }
@@ -1384,43 +1411,364 @@ pub fn build_launch_args(
     args
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn launch_horizon_client(
-    build: &HorizonBuild,
+fn upsert_kv_file(path: &Path, updates: &[(&str, &str)]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+    }
+    let existing = fs::read_to_string(path).unwrap_or_default();
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut out: Vec<String> = Vec::new();
+    for line in existing.trim_start_matches('\u{feff}').lines() {
+        let trimmed = line.trim();
+        if let Some((k, _)) = trimmed.split_once(':')
+            && let Some((_, new_val)) = updates.iter().find(|(uk, _)| *uk == k.trim())
+        {
+            if seen.insert(k.trim()) {
+                out.push(format!("{}:{new_val}", k.trim()));
+            }
+            continue;
+        }
+        out.push(line.to_owned());
+    }
+    for (uk, uv) in updates {
+        if !seen.contains(uk) {
+            out.push(format!("{uk}:{uv}"));
+        }
+    }
+    let body = if out.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", out.join("\n"))
+    };
+    fs::write(path, body).map_err(|e| format!("write {}: {e}", path.display()))
+}
+
+/// Applies a hardware-tuned graphics + vanilla options preset (`"laptop"`, `"ultra_low"`,
+/// `"balanced"`, or `"default"` which leaves existing files untouched) to `horizon-graphics.txt`
+/// and `options.txt` while preserving all unrelated keys (keybinds, resource packs, etc.).
+pub fn apply_performance_preset(
     game_dir: &Path,
-    resources_dir: Option<&Path>,
-    username: &str,
-    fullscreen: bool,
-    server_address: &str,
-    extra_args: &str,
-    skin_path: Option<&Path>,
-    skin_slim: bool,
-    api_discovery_url: Option<&str>,
+    preset: &str,
+    graphics_api: &str,
+) -> Result<String, String> {
+    fs::create_dir_all(game_dir).map_err(|e| format!("mkdir {}: {e}", game_dir.display()))?;
+    let api_val = match graphics_api.trim().to_ascii_lowercase().as_str() {
+        "dx12" => Some("dx12"),
+        "vulkan" => Some("vulkan"),
+        "opengl" => Some("opengl"),
+        _ => None,
+    };
+
+    let gfx_path = game_dir.join("horizon-graphics.txt");
+    let opts_path = game_dir.join("options.txt");
+
+    match preset.trim().to_ascii_lowercase().as_str() {
+        "laptop" => {
+            let mut gfx = vec![
+                ("preset", "custom"),
+                ("batteryMode", "true"),
+                ("hdr", "false"),
+                ("rayTracing", "off"),
+                ("textureBudgetMiB", "96"),
+                ("pbrBudgetMiB", "32"),
+                ("uploadBudgetKiB", "2048"),
+                ("chunkUpdates", "2"),
+                ("resolutionScale", "85"),
+                ("dynamicResolution", "true"),
+                ("targetFps", "60"),
+                ("gpuCulling", "false"),
+                ("fxaa", "false"),
+                ("taa", "false"),
+                ("msaa4x", "false"),
+                ("opaqueIce", "true"),
+                ("caveCulling", "true"),
+                ("leafCulling", "hidden"),
+                ("entityCulling", "sync"),
+                ("particleCulling", "sync"),
+                ("batchTranslucent", "true"),
+                ("presentMode", "auto"),
+                ("framePacing", "efficient"),
+                ("shadowCache", "true"),
+                ("pickedShaderPack", ""),
+            ];
+            if let Some(api) = api_val {
+                gfx.push(("graphicsApi", api));
+            }
+            upsert_kv_file(&gfx_path, &gfx)?;
+            upsert_kv_file(
+                &opts_path,
+                &[
+                    ("renderDistance", "8"),
+                    ("simulationDistance", "6"),
+                    ("mipmapLevels", "2"),
+                    ("biomeBlendRadius", "0"),
+                    ("entityDistanceScaling", "0.75"),
+                    ("entityShadows", "false"),
+                    ("renderClouds", "\"fast\""),
+                    ("particles", "1"),
+                    ("maxFps", "60"),
+                    ("enableVsync", "false"),
+                ],
+            )?;
+            Ok("Applied Laptop / 2 GB VRAM preset (8 chunks, 96 MiB texture budget, dynamic res 85% -> 60 FPS, shaders off).".to_owned())
+        }
+        "ultra_low" => {
+            let mut gfx = vec![
+                ("preset", "custom"),
+                ("batteryMode", "true"),
+                ("hdr", "false"),
+                ("rayTracing", "off"),
+                ("textureBudgetMiB", "64"),
+                ("pbrBudgetMiB", "0"),
+                ("uploadBudgetKiB", "1024"),
+                ("chunkUpdates", "1"),
+                ("resolutionScale", "70"),
+                ("dynamicResolution", "true"),
+                ("targetFps", "60"),
+                ("gpuCulling", "false"),
+                ("fxaa", "false"),
+                ("taa", "false"),
+                ("msaa4x", "false"),
+                ("opaqueIce", "true"),
+                ("animatedTextures", "false"),
+                ("caveCulling", "true"),
+                ("leafCulling", "hidden"),
+                ("entityCulling", "sync"),
+                ("particleCulling", "sync"),
+                ("batchTranslucent", "true"),
+                ("presentMode", "auto"),
+                ("framePacing", "efficient"),
+                ("pickedShaderPack", ""),
+            ];
+            if let Some(api) = api_val {
+                gfx.push(("graphicsApi", api));
+            }
+            upsert_kv_file(&gfx_path, &gfx)?;
+            upsert_kv_file(
+                &opts_path,
+                &[
+                    ("renderDistance", "6"),
+                    ("simulationDistance", "5"),
+                    ("mipmapLevels", "0"),
+                    ("biomeBlendRadius", "0"),
+                    ("entityDistanceScaling", "0.5"),
+                    ("entityShadows", "false"),
+                    ("renderClouds", "\"false\""),
+                    ("particles", "2"),
+                    ("maxFps", "60"),
+                    ("enableVsync", "false"),
+                ],
+            )?;
+            Ok("Applied Ultra-Low Potato preset (6 chunks, 64 MiB texture budget, dynamic res 70%, minimal particles).".to_owned())
+        }
+        "balanced" => {
+            let mut gfx = vec![
+                ("preset", "custom"),
+                ("batteryMode", "false"),
+                ("hdr", "false"),
+                ("rayTracing", "off"),
+                ("textureBudgetMiB", "0"),
+                ("uploadBudgetKiB", "0"),
+                ("chunkUpdates", "0"),
+                ("resolutionScale", "100"),
+                ("dynamicResolution", "false"),
+                ("targetFps", "145"),
+                ("gpuCulling", "true"),
+                ("fxaa", "true"),
+                ("msaa4x", "false"),
+                ("opaqueIce", "false"),
+                ("animatedTextures", "true"),
+                ("caveCulling", "true"),
+                ("leafCulling", "hidden"),
+                ("batchTranslucent", "true"),
+            ];
+            if let Some(api) = api_val {
+                gfx.push(("graphicsApi", api));
+            }
+            upsert_kv_file(&gfx_path, &gfx)?;
+            upsert_kv_file(
+                &opts_path,
+                &[
+                    ("renderDistance", "12"),
+                    ("simulationDistance", "8"),
+                    ("mipmapLevels", "4"),
+                    ("biomeBlendRadius", "2"),
+                    ("entityDistanceScaling", "1.0"),
+                    ("entityShadows", "true"),
+                    ("renderClouds", "\"true\""),
+                    ("particles", "0"),
+                    ("maxFps", "145"),
+                    ("enableVsync", "false"),
+                ],
+            )?;
+            Ok("Applied Balanced Desktop preset (12 chunks, 100% scale, FXAA on).".to_owned())
+        }
+        _ => {
+            if let Some(api) = api_val
+                && gfx_path.is_file()
+            {
+                upsert_kv_file(&gfx_path, &[("graphicsApi", api)])?;
+            }
+            Ok("Kept your existing in-game graphics settings.".to_owned())
+        }
+    }
+}
+
+/// Ensures required subdirectories exist before first launch and seeds a safe minimal
+/// `horizon-graphics.txt` on a brand-new `game_dir` so cold-start HDR/RT initialization does not
+/// crash on Optimus or older laptop GPUs.
+pub fn ensure_first_launch_ready(
+    game_dir: &Path,
+    graphics_api: &str,
+    disable_hdr: bool,
 ) -> Result<(), String> {
-    let clean = ensure_offline_player_name(game_dir, username)?;
+    for sub in ["", "saves", "logs", "horizon-mods", "resourcepacks", "shaderpacks"] {
+        let dir = if sub.is_empty() {
+            game_dir.to_path_buf()
+        } else {
+            game_dir.join(sub)
+        };
+        fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+    }
+    let gfx_path = game_dir.join("horizon-graphics.txt");
+    if !gfx_path.is_file() {
+        let mut init = vec![
+            ("preset", "custom"),
+            ("hdr", if disable_hdr { "false" } else { "true" }),
+            ("rayTracing", "off"),
+            ("presentMode", "auto"),
+            ("framePacing", "efficient"),
+            ("msaa4x", "false"),
+        ];
+        match graphics_api.trim().to_ascii_lowercase().as_str() {
+            "dx12" => init.push(("graphicsApi", "dx12")),
+            "vulkan" => init.push(("graphicsApi", "vulkan")),
+            "opengl" => init.push(("graphicsApi", "opengl")),
+            _ => {}
+        }
+        upsert_kv_file(&gfx_path, &init)?;
+    }
+    Ok(())
+}
+
+pub fn gpu_adapter_env_value(gpu_adapter: &str) -> Option<&'static str> {
+    match gpu_adapter.trim().to_ascii_lowercase().as_str() {
+        "intel" => Some("Intel"),
+        "nvidia" => Some("NVIDIA"),
+        "amd" => Some("AMD"),
+        _ => None,
+    }
+}
+
+pub fn graphics_api_env_value(graphics_api: &str) -> Option<&'static str> {
+    match graphics_api.trim().to_ascii_lowercase().as_str() {
+        "dx12" => Some("dx12"),
+        "vulkan" => Some("vulkan"),
+        "opengl" => Some("opengl"),
+        _ => None,
+    }
+}
+
+/// Reads the most recent crash summary or error line from `crash-reports/` or `logs/latest.log`.
+pub fn read_latest_crash_summary(game_dir: &Path) -> Option<String> {
+    let crash_dir = game_dir.join("crash-reports");
+    if let Ok(rd) = fs::read_dir(&crash_dir) {
+        let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_file()
+                && let Ok(meta) = entry.metadata()
+                && let Ok(mod_t) = meta.modified()
+                && newest.as_ref().is_none_or(|(t, _)| mod_t > *t)
+            {
+                newest = Some((mod_t, p));
+            }
+        }
+        if let Some((mod_t, path)) = newest
+            && mod_t
+                .elapsed()
+                .map(|d| d.as_secs() <= 15)
+                .unwrap_or(false)
+            && let Ok(raw) = fs::read_to_string(&path)
+        {
+            for line in raw.lines() {
+                let t = line.trim();
+                if !t.is_empty()
+                    && !t.starts_with("----")
+                    && !t.starts_with("//")
+                    && !t.starts_with("Time:")
+                    && !t.starts_with("Description:")
+                {
+                    return Some(t.to_owned());
+                }
+            }
+        }
+    }
+    if let Ok(raw) = fs::read_to_string(game_dir.join("logs").join("latest.log")) {
+        for line in raw.lines().rev().take(25) {
+            if line.contains("/ERROR]") || line.contains("panic") || line.contains("fatal") {
+                return Some(line.trim().to_owned());
+            }
+        }
+    }
+    None
+}
+
+#[derive(Clone, Debug)]
+pub struct LaunchOptions {
+    pub build: HorizonBuild,
+    pub game_dir: PathBuf,
+    pub resources_dir: Option<PathBuf>,
+    pub username: String,
+    pub fullscreen: bool,
+    pub server_address: String,
+    pub extra_args: String,
+    pub skin_path: Option<PathBuf>,
+    pub skin_slim: bool,
+    pub api_discovery_url: Option<String>,
+    pub graphics_api: String,
+    pub gpu_adapter: String,
+    pub disable_hdr: bool,
+}
+
+pub fn launch_horizon_client(opts: &LaunchOptions) -> Result<std::process::Child, String> {
+    ensure_first_launch_ready(&opts.game_dir, &opts.graphics_api, opts.disable_hdr)?;
+    let clean = ensure_offline_player_name(&opts.game_dir, &opts.username)?;
     let args = build_launch_args(
-        build,
-        game_dir,
-        resources_dir,
+        &opts.build,
+        &opts.game_dir,
+        opts.resources_dir.as_deref(),
         &clean,
-        fullscreen,
-        server_address,
-        extra_args,
+        opts.fullscreen,
+        &opts.server_address,
+        &opts.extra_args,
     );
-    let mut cmd = Command::new(&build.client_exe);
+    let mut cmd = Command::new(&opts.build.client_exe);
     cmd.args(&args);
-    if let Some(skin) = skin_path
+    if let Some(skin) = opts.skin_path.as_deref()
         && skin.is_file()
     {
         cmd.env("HORIZON_OFFLINE_SKIN", skin);
-        cmd.env("HORIZON_OFFLINE_SKIN_MODEL", if skin_slim { "slim" } else { "classic" });
+        cmd.env(
+            "HORIZON_OFFLINE_SKIN_MODEL",
+            if opts.skin_slim { "slim" } else { "classic" },
+        );
     }
-    if let Some(disc) = api_discovery_url
+    if let Some(disc) = opts.api_discovery_url.as_deref()
         && !disc.trim().is_empty()
     {
         cmd.env("HORIZON_API_DISCOVERY", disc.trim());
     }
-    if let Some(parent) = build.client_exe.parent() {
+    if let Some(api) = graphics_api_env_value(&opts.graphics_api) {
+        cmd.env("HORIZON_GRAPHICS_API", api);
+    }
+    if let Some(adapter) = gpu_adapter_env_value(&opts.gpu_adapter) {
+        cmd.env("WGPU_ADAPTER_NAME", adapter);
+    }
+    if opts.disable_hdr {
+        cmd.env("HORIZON_HDR_OUTPUT", "0");
+    }
+    if let Some(parent) = opts.build.client_exe.parent() {
         cmd.current_dir(parent);
     }
     #[cfg(windows)]
@@ -1429,8 +1777,7 @@ pub fn launch_horizon_client(
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd.spawn()
-        .map_err(|e| format!("Failed to start {}: {e}", build.client_exe.display()))?;
-    Ok(())
+        .map_err(|e| format!("Failed to start {}: {e}", opts.build.client_exe.display()))
 }
 
 /// Removes all locally installed Horizon engine folders (`%APPDATA%\horizon-offline\engine`,
@@ -1806,5 +2153,44 @@ mod tests {
 
         let normal = "[OK] Minecraft 26.3 verified locally.";
         assert_eq!(redact_endpoints(normal), normal);
+    }
+
+    #[test]
+    fn performance_preset_and_first_launch_preserve_existing_options() {
+        let dir = std::env::temp_dir().join(format!("horizon_offline_perf_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        ensure_first_launch_ready(&dir, "dx12", true).unwrap();
+        assert!(dir.join("saves").is_dir());
+        assert!(dir.join("logs").is_dir());
+        let init_gfx = fs::read_to_string(dir.join("horizon-graphics.txt")).unwrap();
+        assert!(init_gfx.contains("hdr:false"));
+        assert!(init_gfx.contains("graphicsApi:dx12"));
+
+        fs::write(
+            dir.join("options.txt"),
+            "fov:0.0\nresourcePacks:[\"vanilla\",\"file/ConnectedGlass.zip\"]\nrenderDistance:24\n",
+        )
+        .unwrap();
+
+        let msg = apply_performance_preset(&dir, "laptop", "dx12").unwrap();
+        assert!(msg.contains("Laptop"));
+        let gfx = fs::read_to_string(dir.join("horizon-graphics.txt")).unwrap();
+        assert!(gfx.contains("textureBudgetMiB:96"));
+        assert!(gfx.contains("dynamicResolution:true"));
+        assert!(gfx.contains("batteryMode:true"));
+        assert!(gfx.contains("gpuCulling:false"));
+
+        let opts = fs::read_to_string(dir.join("options.txt")).unwrap();
+        assert!(opts.contains("renderDistance:8"));
+        assert!(opts.contains("simulationDistance:6"));
+        assert!(opts.contains("fov:0.0"));
+        assert!(opts.contains("ConnectedGlass.zip"));
+
+        assert_eq!(gpu_adapter_env_value("intel"), Some("Intel"));
+        assert_eq!(gpu_adapter_env_value("auto"), None);
+        assert_eq!(graphics_api_env_value("dx12"), Some("dx12"));
+        assert_eq!(graphics_api_env_value("auto"), None);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
