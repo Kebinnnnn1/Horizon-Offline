@@ -25,6 +25,20 @@ pub const DEFAULT_ENGINE_URL: &str = match option_env!("HORIZON_ENGINE_URL") {
         }
     }
 };
+pub const COMPILED_ENGINE_26_4_URL: &str = match option_env!("HORIZON_ENGINE_URL_26_4") {
+    Some(v) => v,
+    None => "",
+};
+pub const COMPILED_ENGINE_26_3_URL: &str = match option_env!("HORIZON_ENGINE_URL_26_3") {
+    Some(v) => v,
+    None => "",
+};
+/// Optional newline- or semicolon-separated list of extra engine URLs baked in at build time
+/// (each entry may be `https://...` or `<mc_version>|https://...`).
+pub const COMPILED_ENGINE_URLS: &str = match option_env!("HORIZON_ENGINE_URLS") {
+    Some(v) => v,
+    None => "",
+};
 pub const DEFAULT_JAVA_RUNTIME_URL: &str = crate::mojang::JAVA_RUNTIMES_URL;
 
 #[derive(Clone, Debug)]
@@ -1283,37 +1297,81 @@ fn inspect_engine_zip(zip_path: &Path) -> Option<Option<String>> {
     Some(mc_ver)
 }
 
-/// Built-in hosted Horizon engine builds curated for Horizon Offline.
+fn parse_engine_url_entry(raw: &str, explicit_ver: Option<&str>) -> Option<EngineCatalogItem> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (ver_hint, url) = match trimmed.split_once('|') {
+        Some((v, u)) if !v.trim().is_empty() && !u.trim().is_empty() => {
+            (Some(v.trim().to_owned()), u.trim().to_owned())
+        }
+        _ => (explicit_ver.map(str::to_owned), trimmed.to_owned()),
+    };
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return None;
+    }
+    let mc_version = ver_hint.or_else(|| infer_mc_version_from_text(&url));
+    let fname = url
+        .rsplit('/')
+        .next()
+        .and_then(|s| s.split('?').next())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("horizon-engine.zip");
+    let title = match &mc_version {
+        Some(v) => format!("MC {v} · Horizon Offline Build"),
+        None => "Horizon Offline Build".to_owned(),
+    };
+    Some(EngineCatalogItem {
+        title,
+        detail: format!("{fname} · Hosted"),
+        mc_version,
+        size_bytes: None,
+        source: EngineSource::RemoteUrl(url),
+    })
+}
+
+/// Built-in hosted Horizon engine builds compiled in via CI secrets (`HORIZON_ENGINE_URL`,
+/// `HORIZON_ENGINE_URL_26_4`, `HORIZON_ENGINE_URL_26_3`, and `HORIZON_ENGINE_URLS`).
 pub fn builtin_engine_catalog() -> Vec<EngineCatalogItem> {
     let mut items = Vec::new();
-    #[cfg(all(windows, target_arch = "x86_64"))]
-    {
-        items.push(EngineCatalogItem {
-            title: "MC 26.4 · Horizon Offline Build".to_owned(),
-            detail: "horizon-engine-26.4-windows-x64.zip · Hosted".to_owned(),
-            mc_version: Some("26.4".to_owned()),
-            size_bytes: None,
-            source: EngineSource::RemoteUrl(HOSTED_ENGINE_26_4_URL.to_owned()),
-        });
+    let mut seen_urls = HashSet::new();
+    let mut push_entry = |raw: &str, explicit_ver: Option<&str>| {
+        if let Some(item) = parse_engine_url_entry(raw, explicit_ver)
+            && let EngineSource::RemoteUrl(u) = &item.source
+            && seen_urls.insert(u.clone())
+        {
+            items.push(item);
+        }
+    };
+
+    // 1. Explicit per-version secrets (newest first)
+    if !COMPILED_ENGINE_26_4_URL.trim().is_empty() {
+        push_entry(COMPILED_ENGINE_26_4_URL, Some("26.4"));
+    } else {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        push_entry(HOSTED_ENGINE_26_4_URL, Some("26.4"));
     }
-    if !DEFAULT_ENGINE_URL.is_empty()
-        && !items.iter().any(|i| {
-            matches!(&i.source, EngineSource::RemoteUrl(u) if u == DEFAULT_ENGINE_URL)
-        })
-    {
-        let mc_ver = infer_mc_version_from_text(DEFAULT_ENGINE_URL);
-        let title = match &mc_ver {
-            Some(v) => format!("MC {v} · Default Engine"),
-            None => "Default Horizon Engine".to_owned(),
-        };
-        items.push(EngineCatalogItem {
-            title,
-            detail: "Configured default engine".to_owned(),
-            mc_version: mc_ver,
-            size_bytes: None,
-            source: EngineSource::RemoteUrl(DEFAULT_ENGINE_URL.to_owned()),
-        });
+    if !COMPILED_ENGINE_26_3_URL.trim().is_empty() {
+        push_entry(COMPILED_ENGINE_26_3_URL, Some("26.3"));
     }
+
+    // 2. Arbitrary extra engine list (`HORIZON_ENGINE_URLS`, newline or `;` separated)
+    for part in COMPILED_ENGINE_URLS.split(['\n', '\r', ';']) {
+        push_entry(part, None);
+    }
+
+    // 3. Primary default engine URL (`HORIZON_ENGINE_URL`) if distinct
+    if !DEFAULT_ENGINE_URL.trim().is_empty() {
+        push_entry(DEFAULT_ENGINE_URL, None);
+    }
+
+    items.sort_by(|a, b| {
+        compare_versions(
+            b.mc_version.as_deref().unwrap_or(""),
+            a.mc_version.as_deref().unwrap_or(""),
+        )
+    });
     items
 }
 

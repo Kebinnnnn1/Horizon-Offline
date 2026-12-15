@@ -85,11 +85,21 @@ jobs:
           INPUT_ENGINE_URL: ${{ inputs.engine_url }}
           SECRET_ENGINE_URL: ${{ secrets.HORIZON_ENGINE_URL }}
           VAR_ENGINE_URL: ${{ vars.HORIZON_ENGINE_URL }}
+          SECRET_ENGINE_26_4: ${{ secrets.HORIZON_ENGINE_URL_26_4 }}
+          VAR_ENGINE_26_4: ${{ vars.HORIZON_ENGINE_URL_26_4 }}
+          SECRET_ENGINE_26_3: ${{ secrets.HORIZON_ENGINE_URL_26_3 }}
+          VAR_ENGINE_26_3: ${{ vars.HORIZON_ENGINE_URL_26_3 }}
+          SECRET_ENGINE_URLS: ${{ secrets.HORIZON_ENGINE_URLS }}
+          VAR_ENGINE_URLS: ${{ vars.HORIZON_ENGINE_URLS }}
         run: |
           $url = if ($env:INPUT_ENGINE_URL) { $env:INPUT_ENGINE_URL } elseif ($env:SECRET_ENGINE_URL) { $env:SECRET_ENGINE_URL } else { $env:VAR_ENGINE_URL }
-          if ($url) {
-            $env:HORIZON_ENGINE_URL = $url
-          }
+          if ($url) { $env:HORIZON_ENGINE_URL = $url }
+          $u264 = if ($env:SECRET_ENGINE_26_4) { $env:SECRET_ENGINE_26_4 } else { $env:VAR_ENGINE_26_4 }
+          if ($u264) { $env:HORIZON_ENGINE_URL_26_4 = $u264 }
+          $u263 = if ($env:SECRET_ENGINE_26_3) { $env:SECRET_ENGINE_26_3 } else { $env:VAR_ENGINE_26_3 }
+          if ($u263) { $env:HORIZON_ENGINE_URL_26_3 = $u263 }
+          $urls = if ($env:SECRET_ENGINE_URLS) { $env:SECRET_ENGINE_URLS } else { $env:VAR_ENGINE_URLS }
+          if ($urls) { $env:HORIZON_ENGINE_URLS = $urls }
           cargo build --release
           if (-not (Test-Path "target\release\HorizonOffline.exe")) {
             throw "target\release\HorizonOffline.exe was not built."
@@ -226,11 +236,21 @@ jobs:
           INPUT_ENGINE_URL_MACOS: ${{ inputs.engine_url_macos }}
           SECRET_ENGINE_URL_MACOS: ${{ secrets.HORIZON_ENGINE_URL_MACOS }}
           VAR_ENGINE_URL_MACOS: ${{ vars.HORIZON_ENGINE_URL_MACOS }}
+          SECRET_ENGINE_MACOS_26_4: ${{ secrets.HORIZON_ENGINE_URL_MACOS_26_4 }}
+          VAR_ENGINE_MACOS_26_4: ${{ vars.HORIZON_ENGINE_URL_MACOS_26_4 }}
+          SECRET_ENGINE_MACOS_26_3: ${{ secrets.HORIZON_ENGINE_URL_MACOS_26_3 }}
+          VAR_ENGINE_MACOS_26_3: ${{ vars.HORIZON_ENGINE_URL_MACOS_26_3 }}
+          SECRET_ENGINE_URLS_MACOS: ${{ secrets.HORIZON_ENGINE_URLS_MACOS }}
+          VAR_ENGINE_URLS_MACOS: ${{ vars.HORIZON_ENGINE_URLS_MACOS }}
         run: |
           url="${INPUT_ENGINE_URL_MACOS:-${SECRET_ENGINE_URL_MACOS:-${VAR_ENGINE_URL_MACOS:-}}}"
-          if [[ -n "$url" ]]; then
-            export HORIZON_ENGINE_URL="$url"
-          fi
+          if [[ -n "$url" ]]; then export HORIZON_ENGINE_URL="$url"; fi
+          u264="${SECRET_ENGINE_MACOS_26_4:-${VAR_ENGINE_MACOS_26_4:-}}"
+          if [[ -n "$u264" ]]; then export HORIZON_ENGINE_URL_26_4="$u264"; fi
+          u263="${SECRET_ENGINE_MACOS_26_3:-${VAR_ENGINE_MACOS_26_3:-}}"
+          if [[ -n "$u263" ]]; then export HORIZON_ENGINE_URL_26_3="$u263"; fi
+          urls="${SECRET_ENGINE_URLS_MACOS:-${VAR_ENGINE_URLS_MACOS:-}}"
+          if [[ -n "$urls" ]]; then export HORIZON_ENGINE_URLS="$urls"; fi
           cargo build --release --target aarch64-apple-darwin
           cargo build --release --target x86_64-apple-darwin
           mkdir -p target/universal
