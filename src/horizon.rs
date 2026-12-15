@@ -9,10 +9,21 @@ use std::process::{Command, Stdio};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const PINNED_MC_VERSION: &str = "26.3";
+pub const PINNED_MC_VERSION: &str = "26.4";
+pub const HOSTED_ENGINE_26_4_URL: &str =
+    "https://horizonofflinefiles.blob.core.windows.net/releases/horizon-engine-26.4-windows-x64.zip";
 pub const DEFAULT_ENGINE_URL: &str = match option_env!("HORIZON_ENGINE_URL") {
     Some(v) => v,
-    None => "",
+    None => {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        {
+            HOSTED_ENGINE_26_4_URL
+        }
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        {
+            ""
+        }
+    }
 };
 pub const DEFAULT_JAVA_RUNTIME_URL: &str = crate::mojang::JAVA_RUNTIMES_URL;
 
@@ -178,6 +189,15 @@ pub struct HorizonBuild {
     pub prepare_exe: Option<PathBuf>,
     pub resources_dir: Option<PathBuf>,
     pub kind: String,
+    /// Minecraft version this engine build targets (from its `research-lock.json`).
+    pub mc_version: Option<String>,
+}
+
+impl HorizonBuild {
+    /// Minecraft version this build plays, falling back to the launcher's historical pin.
+    pub fn target_mc_version(&self) -> &str {
+        self.mc_version.as_deref().unwrap_or(PINNED_MC_VERSION)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -266,6 +286,8 @@ pub struct LauncherSettings {
     pub disable_hdr: bool,
     #[serde(default = "default_true")]
     pub minimize_on_launch: bool,
+    /// `horizon-client` path of the last engine build picked in the version picker.
+    pub selected_engine: String,
 }
 
 impl Default for LauncherSettings {
@@ -278,7 +300,7 @@ impl Default for LauncherSettings {
             horizon_dir: String::new(),
             resources_dir: String::new(),
             java_home: String::new(),
-            engine_url: DEFAULT_ENGINE_URL.to_owned(),
+            engine_url: String::new(),
             java_runtime_url: DEFAULT_JAVA_RUNTIME_URL.to_owned(),
             server_address: String::new(),
             fullscreen: false,
@@ -293,6 +315,7 @@ impl Default for LauncherSettings {
             gpu_adapter: default_auto(),
             disable_hdr: true,
             minimize_on_launch: true,
+            selected_engine: String::new(),
         }
     }
 }
@@ -355,6 +378,14 @@ pub fn default_resources_dir(version: &str) -> PathBuf {
 
 pub fn default_engine_dir() -> PathBuf {
     app_data_dir().join("engine")
+}
+
+/// True for prepared-resource folders the launcher manages per version
+/// (`<app_data>/resources/<version>`), which must never be pinned as a global override.
+pub fn is_managed_resources_dir(dir: &Path) -> bool {
+    let root = app_data_dir().join("resources");
+    let norm = |p: &Path| p.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_ascii_lowercase();
+    norm(dir).starts_with(&format!("{}/", norm(&root)))
 }
 
 pub fn default_java_runtime_dir() -> PathBuf {
@@ -944,10 +975,49 @@ pub fn open_folder_in_explorer(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Downloads and extracts `horizon-engine-windows-x64.zip` into `dest_dir` with live progress.
+/// Version-aware comparison for Minecraft ids like `26.3`, `1.21.10`, `26.4-pre1`.
+pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
+    let split = |s: &str| -> Vec<(u64, String)> {
+        s.split(|c: char| c == '.' || c == '-' || c == '_')
+            .map(|part| {
+                let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
+                let rest = part[digits.len()..].to_ascii_lowercase();
+                (digits.parse().unwrap_or(0), rest)
+            })
+            .collect()
+    };
+    let (pa, pb) = (split(a), split(b));
+    for i in 0..pa.len().max(pb.len()) {
+        match (pa.get(i), pb.get(i)) {
+            (Some(x), Some(y)) => {
+                let ord = x.0.cmp(&y.0).then_with(|| match (x.1.is_empty(), y.1.is_empty()) {
+                    // A bare number (release) sorts after a suffixed one (pre/rc).
+                    (true, false) => std::cmp::Ordering::Greater,
+                    (false, true) => std::cmp::Ordering::Less,
+                    _ => x.1.cmp(&y.1),
+                });
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+            // `26.3` > `26.3-pre1`, but `26.3.1` > `26.3`.
+            (Some(x), None) => {
+                return if x.1.is_empty() { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less };
+            }
+            (None, Some(y)) => {
+                return if y.1.is_empty() { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater };
+            }
+            (None, None) => break,
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
+/// Downloads a Horizon engine archive and installs it side-by-side under
+/// `engine_root/<mc_version>/` (see [`install_horizon_engine_zip`]).
 pub fn download_horizon_engine(
     url: &str,
-    dest_dir: &Path,
+    engine_root: &Path,
     cancel: &std::sync::atomic::AtomicBool,
     on_progress: &(dyn Fn(&str, f32) + Sync),
     on_log: &(dyn Fn(&str) + Sync),
@@ -958,10 +1028,10 @@ pub fn download_horizon_engine(
 
     let url = url.trim();
     if url.is_empty() {
-        return Err("Engine URL is empty. Set it in Settings.".to_owned());
+        return Err("Engine URL is empty. Paste a horizon-engine .zip URL in the Versions tab.".to_owned());
     }
-    fs::create_dir_all(dest_dir).map_err(|e| format!("mkdir {}: {e}", dest_dir.display()))?;
-    let zip_path = dest_dir.join("horizon-engine.zip.tmp");
+    fs::create_dir_all(engine_root).map_err(|e| format!("mkdir {}: {e}", engine_root.display()))?;
+    let zip_path = engine_root.join(".horizon-engine.zip.tmp");
 
     on_log("Downloading Horizon Rust engine...");
     on_progress("Connecting to engine host...", 0.02);
@@ -1025,15 +1095,42 @@ pub fn download_horizon_engine(
     out.flush().map_err(|e| format!("flush zip: {e}"))?;
     drop(out);
 
+    let res = install_horizon_engine_zip(&zip_path, engine_root, cancel, on_progress, on_log);
+    let _ = fs::remove_file(&zip_path);
+    res
+}
+
+/// Extracts a Horizon engine `.zip` (local file or freshly downloaded) into a staging folder,
+/// reads its `research-lock.json` to learn which Minecraft version it targets, then moves it to
+/// `engine_root/<mc_version>/` so several engine versions can be installed side-by-side.
+/// Re-installing the same version replaces only that version's folder.
+pub fn install_horizon_engine_zip(
+    zip_path: &Path,
+    engine_root: &Path,
+    cancel: &std::sync::atomic::AtomicBool,
+    on_progress: &(dyn Fn(&str, f32) + Sync),
+    on_log: &(dyn Fn(&str) + Sync),
+) -> Result<PathBuf, String> {
+    use std::io::Write;
+    use std::sync::atomic::Ordering;
+
+    fs::create_dir_all(engine_root).map_err(|e| format!("mkdir {}: {e}", engine_root.display()))?;
+    let staging = engine_root.join(".staging");
+    if staging.exists() {
+        fs::remove_dir_all(&staging).map_err(|e| format!("clean {}: {e}", staging.display()))?;
+    }
+    fs::create_dir_all(&staging).map_err(|e| format!("mkdir {}: {e}", staging.display()))?;
+    let dest_dir = staging.as_path();
+
     on_log("Extracting Horizon engine archive...");
     on_progress("Extracting Horizon Engine...", 0.80);
 
-    let file = File::open(&zip_path).map_err(|e| format!("open zip: {e}"))?;
+    let file = File::open(zip_path).map_err(|e| format!("open zip: {e}"))?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("invalid zip: {e}"))?;
     let total_entries = archive.len().max(1);
     for i in 0..archive.len() {
         if cancel.load(Ordering::Relaxed) {
-            let _ = fs::remove_file(&zip_path);
+            let _ = fs::remove_dir_all(&staging);
             return Err("Cancelled".to_owned());
         }
         let mut entry = archive.by_index(i).map_err(|e| format!("zip entry: {e}"))?;
@@ -1075,22 +1172,386 @@ pub fn download_horizon_engine(
         let frac = 0.80 + (i as f32 / total_entries as f32) * 0.20;
         on_progress("Extracting Horizon Engine...", frac);
     }
-    let _ = fs::remove_file(&zip_path);
+    drop(archive);
 
     let exe_name = if cfg!(windows) {
         "horizon-client.exe"
     } else {
         "horizon-client"
     };
-    let exe = dest_dir.join(exe_name);
-    if !exe.is_file() {
-        return Err(format!(
-            "Extracted archive did not contain {exe_name} in {}",
-            dest_dir.display()
-        ));
+    // Official Horizon release archives wrap files inside a single top-level folder
+    // (e.g. `horizon-windows-x64/horizon-client.exe`). Support both flat and wrapped zips.
+    let extracted_root: PathBuf = if dest_dir.join(exe_name).is_file() {
+        dest_dir.to_path_buf()
+    } else {
+        let mut subdirs: Vec<PathBuf> = fs::read_dir(dest_dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir() && p.join(exe_name).is_file())
+            .collect();
+        if subdirs.len() == 1 {
+            subdirs.remove(0)
+        } else {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(format!("The engine archive did not contain {exe_name} at its root."));
+        }
+    };
+
+    let folder_name = match read_research_lock_pin(&extracted_root) {
+        Some(pin) => sanitize_folder_name(&pin.version),
+        None => {
+            on_log("[WARN] Engine has no research-lock.json; its Minecraft version is unknown.");
+            let secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            format!("custom-{secs}")
+        }
+    };
+    let final_dir = engine_root.join(&folder_name);
+    if final_dir.exists() {
+        fs::remove_dir_all(&final_dir).map_err(|e| {
+            format!("Could not replace {} (close Horizon first): {e}", final_dir.display())
+        })?;
     }
-    on_log(&format!("[OK] Horizon Rust engine installed to {}", dest_dir.display()));
-    Ok(dest_dir.to_path_buf())
+    fs::rename(&extracted_root, &final_dir)
+        .map_err(|e| format!("move {} -> {}: {e}", extracted_root.display(), final_dir.display()))?;
+    if staging.exists() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    on_log(&format!(
+        "[OK] Horizon engine for Minecraft {folder_name} installed to {}",
+        final_dir.display()
+    ));
+    Ok(final_dir)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EngineSource {
+    LocalZip(PathBuf),
+    RemoteUrl(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngineCatalogItem {
+    pub title: String,
+    pub detail: String,
+    pub mc_version: Option<String>,
+    pub size_bytes: Option<u64>,
+    pub source: EngineSource,
+}
+
+/// Inspects a local `.zip` to see if it is a valid Horizon engine archive (either flat or wrapped
+/// in a single top-level folder) and extracts its `research-lock.json` Minecraft version.
+fn inspect_engine_zip(zip_path: &Path) -> Option<Option<String>> {
+    let exe_name = if cfg!(windows) {
+        "horizon-client.exe"
+    } else {
+        "horizon-client"
+    };
+    let file = File::open(zip_path).ok()?;
+    let mut archive = zip::ZipArchive::new(file).ok()?;
+    let mut has_client = false;
+    let mut lock_index: Option<usize> = None;
+    for i in 0..archive.len() {
+        let Ok(entry) = archive.by_index(i) else {
+            continue;
+        };
+        let norm = entry.name().replace('\\', "/");
+        let trimmed = norm.trim_start_matches("./");
+        let parts: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
+        if (parts.len() == 1 || parts.len() == 2) && parts.last() == Some(&exe_name) {
+            has_client = true;
+        }
+        if (parts.len() == 1 || parts.len() == 2) && parts.last() == Some(&"research-lock.json") {
+            lock_index = Some(i);
+        }
+    }
+    if !has_client {
+        return None;
+    }
+    let mc_ver = lock_index.and_then(|idx| {
+        let mut entry = archive.by_index(idx).ok()?;
+        let mut raw = String::new();
+        entry.read_to_string(&mut raw).ok()?;
+        let val: Value = serde_json::from_str(&raw).ok()?;
+        val.get("minecraft")?.get("version")?.as_str().map(str::to_owned)
+    });
+    Some(mc_ver)
+}
+
+/// Built-in hosted Horizon engine builds curated for Horizon Offline.
+pub fn builtin_engine_catalog() -> Vec<EngineCatalogItem> {
+    let mut items = Vec::new();
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        items.push(EngineCatalogItem {
+            title: "MC 26.4 · Horizon Offline Build".to_owned(),
+            detail: "horizon-engine-26.4-windows-x64.zip · Hosted".to_owned(),
+            mc_version: Some("26.4".to_owned()),
+            size_bytes: None,
+            source: EngineSource::RemoteUrl(HOSTED_ENGINE_26_4_URL.to_owned()),
+        });
+    }
+    if !DEFAULT_ENGINE_URL.is_empty()
+        && !items.iter().any(|i| {
+            matches!(&i.source, EngineSource::RemoteUrl(u) if u == DEFAULT_ENGINE_URL)
+        })
+    {
+        let mc_ver = infer_mc_version_from_text(DEFAULT_ENGINE_URL);
+        let title = match &mc_ver {
+            Some(v) => format!("MC {v} · Default Engine"),
+            None => "Default Horizon Engine".to_owned(),
+        };
+        items.push(EngineCatalogItem {
+            title,
+            detail: "Configured default engine".to_owned(),
+            mc_version: mc_ver,
+            size_bytes: None,
+            source: EngineSource::RemoteUrl(DEFAULT_ENGINE_URL.to_owned()),
+        });
+    }
+    items
+}
+
+/// Scans `app_dir` (and `app_dir/dist` for dev checkouts) for local Horizon engine `.zip` bundles
+/// so the user can install them with one click without manually hunting for files.
+pub fn discover_local_engine_zips(app_dir: &Path) -> Vec<EngineCatalogItem> {
+    let mut search_dirs = vec![app_dir.to_path_buf()];
+    let dist_dir = app_dir.join("dist");
+    if dist_dir.is_dir() {
+        search_dirs.push(dist_dir);
+    }
+    if let Some(parent) = app_dir.parent().and_then(Path::parent) {
+        let repo_dist = parent.join("dist");
+        if repo_dist.is_dir() && !search_dirs.contains(&repo_dist) {
+            search_dirs.push(repo_dist);
+        }
+    }
+    let mut items = Vec::new();
+    let mut seen = HashSet::new();
+    for dir in search_dirs {
+        let Ok(rd) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if !path.is_file()
+                || !path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+            {
+                continue;
+            }
+            let key = path
+                .canonicalize()
+                .unwrap_or_else(|_| path.clone())
+                .to_string_lossy()
+                .to_ascii_lowercase();
+            if !seen.insert(key) {
+                continue;
+            }
+            let Some(mc_version) = inspect_engine_zip(&path) else {
+                continue;
+            };
+            let fname = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("horizon-engine.zip")
+                .to_owned();
+            let size_bytes = fs::metadata(&path).ok().map(|m| m.len());
+            let title = match &mc_version {
+                Some(v) => format!("MC {v} · Local bundle"),
+                None => "Local Horizon engine".to_owned(),
+            };
+            items.push(EngineCatalogItem {
+                title,
+                detail: fname,
+                mc_version,
+                size_bytes,
+                source: EngineSource::LocalZip(path),
+            });
+        }
+    }
+    items.sort_by(|a, b| {
+        compare_versions(
+            b.mc_version.as_deref().unwrap_or(""),
+            a.mc_version.as_deref().unwrap_or(""),
+        )
+        .then_with(|| a.detail.cmp(&b.detail))
+    });
+    items
+}
+
+fn platform_engine_asset_matches(asset_name: &str) -> bool {
+    let lower = asset_name.to_ascii_lowercase();
+    if !lower.ends_with(".zip") {
+        return false;
+    }
+    if lower.contains("launcher") || lower.contains("source") || lower.contains("sdk") {
+        return false;
+    }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        lower.contains("windows-x64") || lower.contains("win64")
+    }
+    #[cfg(all(windows, target_arch = "aarch64"))]
+    {
+        lower.contains("windows-arm64")
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        lower.contains("macos-arm64") || lower.contains("macos-universal")
+    }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        lower.contains("macos-x64") || lower.contains("macos-universal")
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = lower;
+        false
+    }
+}
+
+fn infer_mc_version_from_text(text: &str) -> Option<String> {
+    for tok in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.')) {
+        let t = tok.trim_matches('.');
+        let mut parts = t.split('.');
+        if let (Some(a), Some(b)) = (parts.next(), parts.next())
+            && a.len() <= 2
+            && !a.is_empty()
+            && a.chars().all(|c| c.is_ascii_digit())
+            && !b.is_empty()
+            && b.chars().all(|c| c.is_ascii_digit())
+        {
+            let major: u32 = a.parse().unwrap_or(0);
+            if major >= 25 || major == 1 {
+                return Some(t.to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// Fetches downloadable Horizon engine `.zip` releases for this platform from GitHub
+/// (`horizon-rust/horizon` official builds + `Kebinnnnn1/Horizon-Offline` releases).
+pub fn fetch_online_engine_releases() -> Result<Vec<EngineCatalogItem>, String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(10))
+        .timeout_read(std::time::Duration::from_secs(15))
+        .user_agent("HorizonOffline/0.1")
+        .build();
+
+    let repos = [
+        ("horizon-rust/horizon", "Official Horizon"),
+        ("Kebinnnnn1/Horizon-Offline", "Horizon Offline"),
+    ];
+
+    let mut items = Vec::new();
+    let mut seen_urls = HashSet::new();
+    let mut last_err: Option<String> = None;
+
+    for (repo, source_label) in repos {
+        let url = format!("https://api.github.com/repos/{repo}/releases?per_page=15");
+        let resp = match agent.get(&url).set("Accept", "application/vnd.github+json").call() {
+            Ok(r) => r,
+            Err(e) => {
+                last_err = Some(format!("{repo}: {e}"));
+                continue;
+            }
+        };
+        let Ok(val) = resp.into_json::<Value>() else {
+            continue;
+        };
+        let Some(releases) = val.as_array() else {
+            continue;
+        };
+        for rel in releases {
+            let tag = rel.get("tag_name").and_then(Value::as_str).unwrap_or("");
+            let rel_name = rel
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(tag);
+            let date = rel
+                .get("published_at")
+                .and_then(Value::as_str)
+                .and_then(|s| s.get(..10))
+                .unwrap_or("");
+            let Some(assets) = rel.get("assets").and_then(Value::as_array) else {
+                continue;
+            };
+            for asset in assets {
+                let Some(asset_name) = asset.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                if !platform_engine_asset_matches(asset_name) {
+                    continue;
+                }
+                let Some(dl_url) = asset.get("browser_download_url").and_then(Value::as_str) else {
+                    continue;
+                };
+                if !seen_urls.insert(dl_url.to_owned()) {
+                    continue;
+                }
+                let size_bytes = asset.get("size").and_then(Value::as_u64);
+                let mc_version = infer_mc_version_from_text(asset_name)
+                    .or_else(|| infer_mc_version_from_text(rel_name))
+                    .or_else(|| infer_mc_version_from_text(tag));
+                let title = if let Some(v) = &mc_version {
+                    format!("MC {v} · {rel_name}")
+                } else {
+                    format!("{rel_name} ({source_label})")
+                };
+                let detail = if date.is_empty() {
+                    asset_name.to_owned()
+                } else {
+                    format!("{asset_name} · {date}")
+                };
+                items.push(EngineCatalogItem {
+                    title,
+                    detail,
+                    mc_version,
+                    size_bytes,
+                    source: EngineSource::RemoteUrl(dl_url.to_owned()),
+                });
+            }
+        }
+    }
+
+    if items.is_empty()
+        && let Some(err) = last_err
+    {
+        return Err(err);
+    }
+    Ok(items)
+}
+
+fn sanitize_folder_name(raw: &str) -> String {
+    let clean: String = raw
+        .trim()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+        .collect();
+    let clean = clean.trim_matches('.').to_owned();
+    if clean.is_empty() { "unknown".to_owned() } else { clean }
+}
+
+/// Deletes a single side-by-side engine build. Only folders inside the launcher-managed
+/// `engine/` directory may be removed (never bundled, custom, or Horizon Launcher builds).
+pub fn delete_engine_build(build_root: &Path) -> Result<(), String> {
+    let engine_root = default_engine_dir();
+    let managed = build_root.parent().is_some_and(|p| p == engine_root.as_path());
+    if !managed {
+        return Err("Only engines installed by Horizon Offline can be removed here.".to_owned());
+    }
+    fs::remove_dir_all(build_root)
+        .map_err(|e| format!("Could not delete {} (close Horizon first): {e}", build_root.display()))
 }
 
 pub fn exe_dir() -> PathBuf {
@@ -1146,11 +1607,15 @@ pub fn has_prepared_resources(dir: &Path) -> bool {
     dir.join("horizon-resources.json").is_file()
 }
 
-fn resolve_build_resources(build_root: &Path, versions_parent: Option<&Path>) -> Option<PathBuf> {
+fn resolve_build_resources(
+    build_root: &Path,
+    versions_parent: Option<&Path>,
+    mc_version: &str,
+) -> Option<PathBuf> {
     let direct = build_root
         .join(".local")
         .join("horizon-client")
-        .join(PINNED_MC_VERSION);
+        .join(mc_version);
     if has_prepared_resources(&direct) {
         return Some(direct);
     }
@@ -1163,12 +1628,12 @@ fn resolve_build_resources(build_root: &Path, versions_parent: Option<&Path>) ->
             .join(base_tag)
             .join(".local")
             .join("horizon-client")
-            .join(PINNED_MC_VERSION);
+            .join(mc_version);
         if has_prepared_resources(&base_res) {
             return Some(base_res);
         }
     }
-    let fallback = default_resources_dir(PINNED_MC_VERSION);
+    let fallback = default_resources_dir(mc_version);
     has_prepared_resources(&fallback).then_some(fallback)
 }
 
@@ -1211,7 +1676,12 @@ fn inspect_build_folder(
             alt.is_file().then_some(alt)
         });
 
-    let resources_dir = resolve_build_resources(folder, versions_parent);
+    let mc_version = read_research_lock_pin(folder).map(|pin| pin.version);
+    let resources_dir = resolve_build_resources(
+        folder,
+        versions_parent,
+        mc_version.as_deref().unwrap_or(PINNED_MC_VERSION),
+    );
     let base_name = folder
         .file_name()
         .and_then(|s| s.to_str())
@@ -1243,6 +1713,7 @@ fn inspect_build_folder(
         prepare_exe: prepare,
         resources_dir,
         kind: kind.to_owned(),
+        mc_version,
     })
 }
 
@@ -1297,7 +1768,30 @@ pub fn discover_horizon_builds(custom_dir: &str, app_dir: &Path) -> Vec<HorizonB
     // Downloaded engine inside app_data_dir()/engine
     let downloaded_engine = default_engine_dir();
     if downloaded_engine.is_dir() {
+        // Legacy single-engine layout (`engine/horizon-client.exe`).
         push(inspect_build_folder(&downloaded_engine, "downloaded", None, "Installed"));
+        // Side-by-side per-version engines (`engine/<mc_version>/horizon-client.exe`).
+        if let Ok(rd) = fs::read_dir(&downloaded_engine) {
+            let mut dirs: Vec<PathBuf> = rd
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_dir()
+                        && p.file_name()
+                            .and_then(|s| s.to_str())
+                            .is_some_and(|n| !n.starts_with('.'))
+                })
+                .collect();
+            // Newest version first (version-aware descending order).
+            dirs.sort_by(|a, b| {
+                let na = a.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                let nb = b.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                compare_versions(nb, na)
+            });
+            for dir in dirs {
+                push(inspect_build_folder(&dir, "downloaded", None, "Installed"));
+            }
+        }
     }
 
     // Official Horizon Launcher versions (%APPDATA% or ~/Library/Application Support)
@@ -2266,12 +2760,105 @@ mod tests {
             prepare_exe: None,
             resources_dir: Some(dir.join("res")),
             kind: "bundled".to_owned(),
+            mc_version: None,
         };
+        assert_eq!(build.target_mc_version(), PINNED_MC_VERSION);
         let args = build_launch_args(&build, &dir, None, "Kebin", true, "", "--render-distance 16");
         assert!(args.contains(&"--name".to_owned()));
         assert!(args.contains(&"Kebin".to_owned()));
         assert!(args.contains(&"--fullscreen".to_owned()));
         assert!(args.contains(&"--render-distance".to_owned()));
+    }
+
+    #[test]
+    fn version_ordering_and_managed_dirs() {
+        use std::cmp::Ordering::*;
+        assert_eq!(compare_versions("26.4", "26.3"), Greater);
+        assert_eq!(compare_versions("26.3.1", "26.3"), Greater);
+        assert_eq!(compare_versions("26.3", "26.3-pre1"), Greater);
+        assert_eq!(compare_versions("1.21.10", "1.21.9"), Greater);
+        assert_eq!(compare_versions("26.3", "26.3"), Equal);
+        assert_eq!(sanitize_folder_name("26.3"), "26.3");
+        assert_eq!(sanitize_folder_name("../evil"), "_evil");
+
+        assert!(is_managed_resources_dir(&default_resources_dir("26.3")));
+        assert!(!is_managed_resources_dir(&app_data_dir().join("resources")));
+        assert!(!is_managed_resources_dir(Path::new("D:/my-prepared-data")));
+    }
+
+    #[test]
+    fn engine_zip_installs_side_by_side_by_version() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("horizon_offline_engine_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let exe_name = if cfg!(windows) { "horizon-client.exe" } else { "horizon-client" };
+        let make_zip = |ver: &str| {
+            let zp = root.join(format!("engine-{ver}.zip"));
+            let mut z = zip::ZipWriter::new(File::create(&zp).unwrap());
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file(exe_name, opts).unwrap();
+            z.write_all(b"bin").unwrap();
+            z.start_file("research-lock.json", opts).unwrap();
+            z.write_all(
+                format!(r#"{{"minecraft":{{"version":"{ver}","manifest_sha1":"ab"}}}}"#).as_bytes(),
+            )
+            .unwrap();
+            z.finish().unwrap();
+            zp
+        };
+        let engines = root.join("engine");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let no_progress = |_: &str, _: f32| {};
+        let no_log = |_: &str| {};
+        let a = install_horizon_engine_zip(&make_zip("26.3"), &engines, &cancel, &no_progress, &no_log).unwrap();
+        let b = install_horizon_engine_zip(&make_zip("26.4"), &engines, &cancel, &no_progress, &no_log).unwrap();
+        assert_eq!(a, engines.join("26.3"));
+        assert_eq!(b, engines.join("26.4"));
+        assert!(a.join(exe_name).is_file() && b.join(exe_name).is_file());
+        assert!(!engines.join(".staging").exists());
+        let ba = inspect_build_folder(&a, "downloaded", None, "Installed").unwrap();
+        assert_eq!(ba.target_mc_version(), "26.3");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn wrapped_engine_zip_extracts_and_local_catalog_discovers_versions() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("horizon_offline_wrapped_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let exe_name = if cfg!(windows) { "horizon-client.exe" } else { "horizon-client" };
+        let make_wrapped_zip = |name: &str, prefix: &str, ver: &str| {
+            let zp = root.join(name);
+            let mut z = zip::ZipWriter::new(File::create(&zp).unwrap());
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file(format!("{prefix}{exe_name}"), opts).unwrap();
+            z.write_all(b"bin").unwrap();
+            z.start_file(format!("{prefix}research-lock.json"), opts).unwrap();
+            z.write_all(
+                format!(r#"{{"minecraft":{{"version":"{ver}","manifest_sha1":"cd"}}}}"#).as_bytes(),
+            )
+            .unwrap();
+            z.finish().unwrap();
+            zp
+        };
+        let z264 = make_wrapped_zip("horizon-windows-x64.zip", "horizon-windows-x64/", "26.4");
+        let _z263 = make_wrapped_zip("horizon-engine-26.3.zip", "", "26.3");
+        let catalog = discover_local_engine_zips(&root);
+        assert_eq!(catalog.len(), 2);
+        assert_eq!(catalog[0].mc_version.as_deref(), Some("26.4"));
+        assert_eq!(catalog[1].mc_version.as_deref(), Some("26.3"));
+
+        let engines = root.join("engine");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let no_progress = |_: &str, _: f32| {};
+        let no_log = |_: &str| {};
+        let installed = install_horizon_engine_zip(&z264, &engines, &cancel, &no_progress, &no_log).unwrap();
+        assert_eq!(installed, engines.join("26.4"));
+        assert!(installed.join(exe_name).is_file());
+        assert!(!engines.join(".staging").exists());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

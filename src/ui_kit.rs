@@ -24,7 +24,7 @@ pub const CONTROL_BG: Color32 = Color32::from_rgb(25, 37, 62); // #19253E subtle
 pub const CONTROL_HOVER: Color32 = Color32::from_rgb(34, 49, 80); // #223150 hover fill
 pub const INPUT_BG: Color32 = Color32::from_rgb(13, 20, 35); // #0D1423 recessed input field
 pub const HAIRLINE: Color32 = Color32::from_rgb(29, 41, 66); // #1D2942 crisp 1px divider
-pub const CARD_STROKE: Color32 = Color32::from_rgb(32, 46, 74); // #202E4A whisper card border
+pub const CARD_STROKE: Color32 = Color32::from_rgb(34, 48, 78); // #22304E crisp card border
 
 pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(243, 246, 252);
 pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(146, 160, 185);
@@ -650,14 +650,14 @@ pub fn left_slot(ui: &mut Ui, width: f32, height: f32, add_contents: impl FnOnce
 }
 
 pub fn section_caption(ui: &mut Ui, title: &str) {
-    ui.add_space(4.0);
+    ui.add_space(6.0);
     ui.label(
         RichText::new(title.to_ascii_uppercase())
-            .size(10.5)
+            .size(11.0)
             .strong()
             .color(TEXT_TERTIARY),
     );
-    ui.add_space(4.0);
+    ui.add_space(6.0);
 }
 
 pub fn surface_card() -> egui::Frame {
@@ -665,7 +665,7 @@ pub fn surface_card() -> egui::Frame {
         .fill(SURFACE)
         .stroke(Stroke::new(1.0_f32, CARD_STROKE))
         .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::symmetric(16, 12))
+        .inner_margin(Margin::symmetric(16, 14))
 }
 
 pub fn grouped_card() -> egui::Frame {
@@ -673,7 +673,7 @@ pub fn grouped_card() -> egui::Frame {
         .fill(SURFACE)
         .stroke(Stroke::new(1.0_f32, CARD_STROKE))
         .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::symmetric(16, 6))
+        .inner_margin(Margin::symmetric(16, 8))
 }
 
 /// Renders a `surface_card()` that ALWAYS spans the full available width cleanly (never shrinks
@@ -696,6 +696,23 @@ pub fn full_grouped_card(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
         ui.set_max_width(w);
         add_contents(ui);
     });
+}
+
+/// Clean elevated hero card with subtle accent border for primary status & CTA.
+pub fn full_hero_card(ui: &mut Ui, accent: Color32, add_contents: impl FnOnce(&mut Ui)) {
+    let w = (ui.available_width() - 38.0).max(120.0);
+    let fill = blend_over(SURFACE, accent, 0.06);
+    let rim = blend_over(CARD_STROKE, accent, 0.28);
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0_f32, rim))
+        .corner_radius(CornerRadius::same(14))
+        .inner_margin(Margin::symmetric(18, 16))
+        .show(ui, |ui| {
+            ui.set_min_width(w);
+            ui.set_max_width(w);
+            add_contents(ui);
+        });
 }
 
 /// Renders a responsive centered content column capped at `max_w` on wide/maximized screens,
@@ -881,15 +898,15 @@ pub fn page_header(
     let avail = ui.available_width();
     let stack_threshold = (right_w + 260.0).max(500.0);
     if avail < stack_threshold {
-        ui.label(RichText::new(title).size(23.0).strong().color(TEXT_PRIMARY));
-        ui.add_space(2.0);
-        ui.add(egui::Label::new(RichText::new(subtitle).size(12.0).color(TEXT_SECONDARY)).wrap());
-        ui.add_space(8.0);
+        ui.label(RichText::new(title).size(26.0).strong().color(TEXT_PRIMARY));
+        ui.add_space(3.0);
+        ui.add(egui::Label::new(RichText::new(subtitle).size(13.0).color(TEXT_SECONDARY)).wrap());
+        ui.add_space(10.0);
         ui.horizontal_wrapped(cta_fn);
     } else {
         let total_w = avail;
         let left_w = (total_w - right_w - 14.0).max(180.0);
-        let height = 62.0_f32;
+        let height = 66.0_f32;
         let (rect, _) = ui.allocate_exact_size(Vec2::new(total_w, height), Sense::hover());
 
         let left_rect = Rect::from_min_size(rect.min, Vec2::new(left_w, height));
@@ -898,10 +915,10 @@ pub fn page_header(
                 .max_rect(left_rect)
                 .layout(Layout::top_down(Align::LEFT)),
         );
-        left_ui.spacing_mut().item_spacing.y = 3.0;
+        left_ui.spacing_mut().item_spacing.y = 4.0;
         left_ui.set_clip_rect(left_rect.intersect(ui.clip_rect()));
-        left_ui.add(egui::Label::new(RichText::new(title).size(24.0).strong().color(TEXT_PRIMARY)).truncate());
-        left_ui.add(egui::Label::new(RichText::new(subtitle).size(12.0).color(TEXT_SECONDARY)).truncate());
+        left_ui.add(egui::Label::new(RichText::new(title).size(27.0).strong().color(TEXT_PRIMARY)).truncate());
+        left_ui.add(egui::Label::new(RichText::new(subtitle).size(13.0).color(TEXT_SECONDARY)).truncate());
 
         let right_rect = Rect::from_min_size(
             Pos2::new(rect.right() - right_w, rect.top()),

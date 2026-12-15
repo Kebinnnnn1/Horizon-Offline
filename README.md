@@ -20,6 +20,14 @@ Native **Rust** offline launcher and all-in-one Windows **Inno Setup 6** install
    - Click **Setup & Prepare** once (syncs official Minecraft `26.3`, Java 25, and builds Horizon resources).
    - Click **Play Offline**.
 
+### Switching Minecraft versions
+
+Each Horizon engine build targets one Minecraft version (from its `research-lock.json`), so switching versions means switching engines. Engines now install **side-by-side** under `%APPDATA%\horizon-offline\engine\<mc-version>\`:
+
+1. Open the **Versions** tab → **Installed engines** → paste a new engine `.zip` URL and click **Download**, or click **Import .zip** for an engine you already downloaded.
+2. The new engine is selected automatically. Switch back and forth anytime from the **Version** dropdown on the **Play** tab, or the **Switch** button in the Versions list (versions with an engine show **PLAYABLE**).
+3. Run **Setup & Prepare** once per version. Prepared data is stored separately for each version under `resources\<mc-version>\`.
+
 ---
 
 ## Building Locally

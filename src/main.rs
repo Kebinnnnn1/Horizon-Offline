@@ -16,17 +16,19 @@ use eframe::egui::{
     Sense, Stroke, StrokeKind, TextureHandle, Vec2, ViewportCommand,
 };
 use horizon::{
-    HorizonBuild, LaunchOptions, LauncherSettings, ModInfo, PINNED_MC_VERSION, ResourcePackInfo,
-    ShaderPackInfo, SkinEntry, apply_performance_preset, check_lan_firewall_ready,
-    closest_existing_dir, configure_lan_firewall, decode_valid_skin_png, default_engine_dir,
-    default_java_runtime_dir, default_resources_dir, default_skins_dir, delete_all_engines,
-    detect_java_home, detect_lan_ipv4, discover_horizon_builds, download_horizon_engine, exe_dir,
-    format_size_short, has_prepared_resources, import_resource_pack, import_shader_pack,
-    import_skin_png, launch_horizon_client, load_settings, materialize_mod_content_junctions,
-    open_folder_in_explorer, read_latest_crash_summary, read_research_lock_pin, redact_endpoints,
-    run_horizon_prepare, save_settings, scan_installed_mc_versions, scan_installed_mods,
-    scan_resource_packs, scan_saved_skins, scan_shader_packs, set_mod_enabled,
-    set_picked_shader_pack, set_resource_pack_enabled,
+    EngineCatalogItem, EngineSource, HorizonBuild, LaunchOptions, LauncherSettings, ModInfo,
+    PINNED_MC_VERSION, ResourcePackInfo, ShaderPackInfo, SkinEntry, apply_performance_preset,
+    builtin_engine_catalog, check_lan_firewall_ready, closest_existing_dir, compare_versions,
+    configure_lan_firewall, decode_valid_skin_png, default_engine_dir, default_java_runtime_dir,
+    default_resources_dir, default_skins_dir, delete_all_engines, delete_engine_build,
+    detect_java_home, detect_lan_ipv4, discover_horizon_builds, discover_local_engine_zips,
+    download_horizon_engine, exe_dir, fetch_online_engine_releases, format_size_short,
+    has_prepared_resources, import_resource_pack, import_shader_pack, import_skin_png,
+    install_horizon_engine_zip, is_managed_resources_dir, launch_horizon_client, load_settings,
+    materialize_mod_content_junctions, open_folder_in_explorer, read_latest_crash_summary,
+    read_research_lock_pin, redact_endpoints, run_horizon_prepare, save_settings,
+    scan_installed_mc_versions, scan_installed_mods, scan_resource_packs, scan_saved_skins,
+    scan_shader_packs, set_mod_enabled, set_picked_shader_pack, set_resource_pack_enabled,
 };
 use lan_sync::{
     DiscoveredHost, LAN_SYNC_PORT, LanModHost, LanModManifest, ModSyncDiff, apply_mod_sync,
@@ -44,11 +46,12 @@ use ui_kit::{
     PILL_BG, RED, ROW_CHIP_SIZE, RailIcon, SURFACE, SplitRow, SpringBank, TEXT_PRIMARY,
     TEXT_SECONDARY, TEXT_TERTIARY, ToastState, blend_over, build_skin_head_texture,
     build_skin_preview_texture, collapsible_section_header, compact_path, configure_theme_and_fonts,
-    full_grouped_card, full_surface_card, hairline_divider, horizon_window_icon,
-    icon_refresh_button, ios_button, ios_progress_bar, ios_segmented, ios_toggle, left_label,
-    left_slot, load_horizon_logo_texture, page_header, paint_sidebar_item, paint_spinner,
-    pill_badge, quick_stat_tile, responsive_container, scroll_content, section_caption,
-    show_floating_toast, split_row, status_dot,
+    full_grouped_card, full_hero_card, full_surface_card, hairline_divider,
+    horizon_window_icon, icon_refresh_button, ios_button, ios_progress_bar, ios_segmented,
+    ios_toggle, left_label, load_horizon_logo_texture, page_header,
+    paint_sidebar_item, paint_spinner, pill_badge, quick_stat_tile,
+    responsive_container, scroll_content, section_caption, show_floating_toast, split_row,
+    status_dot,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -69,13 +72,6 @@ impl Tab {
         (Tab::Packs, RailIcon::Packs, "Packs", "Shaders & Resource Packs (Ctrl+4)"),
         (Tab::Mods, RailIcon::Mods, "Mods", "Mods & LAN Sync (Ctrl+5)"),
     ];
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum VersionFilter {
-    Release,
-    Snapshot,
-    All,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -103,9 +99,13 @@ struct SharedWorker {
     progress: f32,
     logs: Vec<String>,
     manifest: Option<Arc<VersionManifest>>,
+    online_engines: Option<Vec<EngineCatalogItem>>,
+    online_engines_error: Option<String>,
     needs_refresh: bool,
     last_prepared_dir: Option<PathBuf>,
     last_java_home: Option<PathBuf>,
+    /// Engine folder installed by the last engine download/import (auto-selected on refresh).
+    last_installed_engine: Option<PathBuf>,
     lan_firewall_ok: bool,
     lan_ip: Option<String>,
     pending_lan_sync: Option<PendingLanSync>,
@@ -131,9 +131,12 @@ impl Default for SharedWorker {
             progress: 0.0,
             logs: Vec::new(),
             manifest: None,
+            online_engines: None,
+            online_engines_error: None,
             needs_refresh: false,
             last_prepared_dir: None,
             last_java_home: None,
+            last_installed_engine: None,
             lan_firewall_ok: false,
             lan_ip: None,
             pending_lan_sync: None,
@@ -148,6 +151,7 @@ struct HorizonOfflineApp {
     pack_subtab: PackSubTab,
     settings: LauncherSettings,
     builds: Vec<HorizonBuild>,
+    local_engine_zips: Vec<EngineCatalogItem>,
     selected_build: usize,
     mods: Vec<ModInfo>,
     shaders: Vec<ShaderPackInfo>,
@@ -166,9 +170,8 @@ struct HorizonOfflineApp {
     dismissed_lan_hosts: HashSet<(String, String)>,
     auto_probed_lan_hosts: HashSet<(String, String)>,
     confirm_delete_engines: bool,
+    show_advanced_engines: bool,
     settings_notice: Option<(String, bool)>,
-    version_filter: VersionFilter,
-    version_search: String,
     show_logs: bool,
     env_cache: EnvCache,
     shared: Arc<Mutex<SharedWorker>>,
@@ -181,9 +184,16 @@ impl HorizonOfflineApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         configure_theme_and_fonts(&cc.egui_ctx);
         let logo = load_horizon_logo_texture(&cc.egui_ctx);
-        let settings = load_settings();
+        let mut settings = load_settings();
+        // Migration: older builds pinned the per-version prepared folder as a global override,
+        // which made every engine reuse 26.3 data. Managed folders are now resolved per version.
+        if is_managed_resources_dir(std::path::Path::new(settings.resources_dir.trim())) {
+            settings.resources_dir.clear();
+            let _ = save_settings(&settings);
+        }
         let game_dir = PathBuf::from(&settings.game_dir);
         let builds = discover_horizon_builds(&settings.horizon_dir, &exe_dir());
+        let local_engine_zips = discover_local_engine_zips(&exe_dir());
         let mods = scan_installed_mods(&game_dir);
         let shaders = scan_shader_packs(&game_dir);
         let resource_packs = scan_resource_packs(&game_dir);
@@ -205,6 +215,7 @@ impl HorizonOfflineApp {
             pack_subtab: PackSubTab::Shaders,
             settings,
             builds,
+            local_engine_zips,
             selected_build: 0,
             mods,
             shaders,
@@ -223,9 +234,8 @@ impl HorizonOfflineApp {
             dismissed_lan_hosts: HashSet::new(),
             auto_probed_lan_hosts: HashSet::new(),
             confirm_delete_engines: false,
+            show_advanced_engines: false,
             settings_notice: None,
-            version_filter: VersionFilter::Release,
-            version_search: String::new(),
             show_logs: false,
             env_cache: EnvCache::default(),
             shared: Arc::new(Mutex::new(SharedWorker::default())),
@@ -233,9 +243,11 @@ impl HorizonOfflineApp {
             springs: SpringBank::default(),
             logo,
         };
+        app.restore_selected_build();
         app.refresh_env_cache();
         app.sync_skin_preview(&cc.egui_ctx);
         app.spawn_manifest_fetch(cc.egui_ctx.clone(), true);
+        app.spawn_engine_catalog_fetch(cc.egui_ctx.clone());
         app.spawn_lan_probe(cc.egui_ctx.clone());
         app
     }
@@ -363,6 +375,7 @@ impl HorizonOfflineApp {
     fn refresh_builds(&mut self) {
         let prev_exe = self.current_build().map(|b| b.client_exe.clone());
         self.builds = discover_horizon_builds(&self.settings.horizon_dir, &exe_dir());
+        self.local_engine_zips = discover_local_engine_zips(&exe_dir());
         self.selected_build = prev_exe
             .and_then(|exe| self.builds.iter().position(|b| b.client_exe == exe))
             .unwrap_or(0);
@@ -390,7 +403,63 @@ impl HorizonOfflineApp {
         self.builds.get(self.selected_build).or_else(|| self.builds.first())
     }
 
+    /// Re-selects the engine the user picked last session (or one matching their saved version).
+    fn restore_selected_build(&mut self) {
+        let saved_exe = PathBuf::from(self.settings.selected_engine.trim());
+        let wanted_ver = self.settings.mc_version.trim().to_owned();
+        let idx = self
+            .builds
+            .iter()
+            .position(|b| !self.settings.selected_engine.trim().is_empty() && b.client_exe == saved_exe)
+            .or_else(|| self.builds.iter().position(|b| b.target_mc_version() == wanted_ver));
+        if let Some(idx) = idx {
+            self.selected_build = idx;
+        }
+    }
+
+    /// Makes `idx` the active engine and syncs the active Minecraft version to what it targets.
+    fn select_build(&mut self, idx: usize) {
+        let Some(build) = self.builds.get(idx) else {
+            return;
+        };
+        self.selected_build = idx;
+        self.settings.selected_engine = build.client_exe.to_string_lossy().into_owned();
+        self.settings.mc_version = build.target_mc_version().to_owned();
+        self.save_current_settings();
+        self.env_cache.res_dir = self.effective_resources_dir();
+    }
+
+    /// Switches to Minecraft `ver` by picking an installed engine that targets it.
+    /// Returns `false` when no installed engine plays that version.
+    fn select_mc_version(&mut self, ver: &str) -> bool {
+        if self.current_build().is_some_and(|b| b.target_mc_version() == ver) {
+            return true;
+        }
+        match self.builds.iter().position(|b| b.target_mc_version() == ver) {
+            Some(idx) => {
+                self.select_build(idx);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Distinct Minecraft versions playable with the installed engines, newest first.
+    fn playable_versions(&self) -> Vec<String> {
+        let mut vers: Vec<String> = self
+            .builds
+            .iter()
+            .map(|b| b.target_mc_version().to_owned())
+            .collect();
+        vers.sort_by(|a, b| compare_versions(b, a));
+        vers.dedup();
+        vers
+    }
+
     fn active_mc_version(&self) -> String {
+        if let Some(build) = self.current_build() {
+            return build.target_mc_version().to_owned();
+        }
         let trimmed = self.settings.mc_version.trim();
         if trimmed.is_empty() {
             PINNED_MC_VERSION.to_owned()
@@ -399,12 +468,21 @@ impl HorizonOfflineApp {
         }
     }
 
+    /// User-chosen prepared-data override (never a launcher-managed per-version folder).
+    fn custom_resources_dir(&self) -> Option<PathBuf> {
+        let raw = self.settings.resources_dir.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let p = PathBuf::from(raw);
+        (!is_managed_resources_dir(&p)).then_some(p)
+    }
+
     fn effective_resources_dir(&self) -> Option<PathBuf> {
-        if !self.settings.resources_dir.trim().is_empty() {
-            let p = PathBuf::from(self.settings.resources_dir.trim());
-            if has_prepared_resources(&p) {
-                return Some(p);
-            }
+        if let Some(p) = self.custom_resources_dir()
+            && has_prepared_resources(&p)
+        {
+            return Some(p);
         }
         if let Some(b) = self.current_build()
             && let Some(r) = &b.resources_dir
@@ -526,7 +604,42 @@ impl HorizonOfflineApp {
         });
     }
 
+    fn spawn_engine_catalog_fetch(&self, ctx: egui::Context) {
+        let shared = Arc::clone(&self.shared);
+        thread::spawn(move || {
+            match fetch_online_engine_releases() {
+                Ok(items) => {
+                    if let Ok(mut g) = shared.lock() {
+                        g.online_engines = Some(items);
+                        g.online_engines_error = None;
+                    }
+                }
+                Err(err) => {
+                    if let Ok(mut g) = shared.lock() {
+                        if g.online_engines.is_none() {
+                            g.online_engines = Some(Vec::new());
+                        }
+                        g.online_engines_error = Some(err);
+                    }
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
     fn spawn_download_engine(&mut self, ctx: egui::Context) {
+        let url = self.settings.engine_url.trim().to_owned();
+        if url.is_empty() {
+            self.switch_tab(Tab::Versions);
+            self.notify("Choose an engine version to download or install", ACCENT);
+            return;
+        }
+        self.spawn_install_engine(ctx, None, url);
+    }
+
+    /// Installs a Horizon engine side-by-side, either from a local `.zip` (`zip_file`) or by
+    /// downloading `url`. The new engine is auto-selected when the worker finishes.
+    fn spawn_install_engine(&mut self, ctx: egui::Context, zip_file: Option<PathBuf>, url: String) {
         if self.shared.lock().map(|g| g.busy).unwrap_or(true) {
             return;
         }
@@ -536,12 +649,15 @@ impl HorizonOfflineApp {
         if let Ok(mut g) = self.shared.lock() {
             g.busy = true;
             g.progress = 0.02;
-            g.status = "Downloading Horizon engine...".to_owned();
+            g.status = if zip_file.is_some() {
+                "Installing Horizon engine...".to_owned()
+            } else {
+                "Downloading Horizon engine...".to_owned()
+            };
         }
 
         let shared = Arc::clone(&self.shared);
         let cancel = Arc::clone(&self.cancel);
-        let url = self.settings.engine_url.clone();
         let dest = default_engine_dir();
 
         thread::spawn(move || {
@@ -553,12 +669,16 @@ impl HorizonOfflineApp {
                 Self::push_log(&shared, line.to_owned());
                 ctx.request_repaint();
             };
-            let res = download_horizon_engine(&url, &dest, &cancel, &on_progress, &on_log);
+            let res = match zip_file.as_deref() {
+                Some(zip) => install_horizon_engine_zip(zip, &dest, &cancel, &on_progress, &on_log),
+                None => download_horizon_engine(&url, &dest, &cancel, &on_progress, &on_log),
+            };
             if let Ok(mut g) = shared.lock() {
                 g.busy = false;
                 g.needs_refresh = true;
                 match res {
-                    Ok(_) => {
+                    Ok(dir) => {
+                        g.last_installed_engine = Some(dir);
                         g.status = "Horizon engine ready".to_owned();
                         g.progress = 1.0;
                     }
@@ -649,11 +769,9 @@ impl HorizonOfflineApp {
         };
         let ver = self.active_mc_version();
         let mc_dir = PathBuf::from(&self.settings.minecraft_dir);
-        let out_dir = if self.settings.resources_dir.trim().is_empty() {
-            default_resources_dir(&ver)
-        } else {
-            PathBuf::from(self.settings.resources_dir.trim())
-        };
+        let out_dir = self
+            .custom_resources_dir()
+            .unwrap_or_else(|| default_resources_dir(&ver));
         let server_jar = mc_dir.join("versions").join(&ver).join("server.jar");
 
         self.save_current_settings();
@@ -1154,22 +1272,55 @@ impl HorizonOfflineApp {
                     );
 
                     ui.add_space(4.0);
+                    ui.label(RichText::new("Version").size(12.2).color(TEXT_SECONDARY));
+                    let playable = self.playable_versions();
+                    let mut picked_ver: Option<String> = None;
+                    let ver_combo = egui::ComboBox::from_id_salt("mc_version_combo")
+                        .width(if inner_w < 540.0 { 92.0 } else { 108.0 })
+                        .selected_text(format!("MC {ver}"))
+                        .show_ui(ui, |ui| {
+                            for v in &playable {
+                                if ui.selectable_label(*v == ver, format!("Minecraft {v}")).clicked() {
+                                    picked_ver = Some(v.clone());
+                                }
+                            }
+                            ui.separator();
+                            if ui.selectable_label(false, "More versions…").clicked() {
+                                jump_tab = Some(Tab::Versions);
+                            }
+                        });
+                    let _ = ver_combo.response.on_hover_text(
+                        "Pick which Minecraft version to play. Each version needs its matching Horizon engine — install more from the Versions tab.",
+                    );
+                    if let Some(v) = picked_ver
+                        && v != ver
+                        && self.select_mc_version(&v)
+                    {
+                        self.notify(format!("Switched to Minecraft {v}"), ACCENT);
+                    }
+
+                    ui.add_space(4.0);
                     ui.label(RichText::new("Engine").size(12.2).color(TEXT_SECONDARY));
                     let selected_label = self
                         .current_build()
                         .map(|b| b.label.clone())
                         .unwrap_or_else(|| "Not installed".to_owned());
-                    let prev_sel = self.selected_build;
+                    let mut picked_build: Option<usize> = None;
                     egui::ComboBox::from_id_salt("horizon_build_combo")
                         .width(combo_w)
                         .selected_text(selected_label)
                         .show_ui(ui, |ui| {
                             for (idx, b) in self.builds.iter().enumerate() {
-                                ui.selectable_value(&mut self.selected_build, idx, &b.label);
+                                let text = format!("{} · MC {}", b.label, b.target_mc_version());
+                                if ui.selectable_label(idx == self.selected_build, text).clicked() {
+                                    picked_build = Some(idx);
+                                }
                             }
                         });
-                    if self.selected_build != prev_sel {
-                        self.env_cache.res_dir = self.effective_resources_dir();
+                    if let Some(idx) = picked_build
+                        && idx != self.selected_build
+                    {
+                        self.select_build(idx);
                     }
                     if icon_refresh_button(ui, &mut self.springs, "refresh_builds_btn", !busy)
                         .on_hover_text("Rescan installed Horizon builds")
@@ -1177,7 +1328,6 @@ impl HorizonOfflineApp {
                     {
                         do_refresh = true;
                     }
-                    pill_badge(ui, &format!("MC {ver}"), ACCENT);
                 });
             });
 
@@ -1593,131 +1743,531 @@ impl HorizonOfflineApp {
     fn ui_versions_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, busy: bool) {
         page_header(
             ui,
-            "Minecraft versions",
-            "Pull official client, server, libraries & assets straight from Mojang's Piston Meta CDN.",
+            "Versions",
+            "Pick which Minecraft version to play. Horizon handles engines and files for you.",
             CTA_PILL_SIZE.x + 8.0,
             |ui| {
-                if ios_button(ui, &mut self.springs, "ver_refresh", "Refresh", ButtonTone::PrimaryPill, CTA_PILL_SIZE, !busy).clicked() {
+                if ios_button(ui, &mut self.springs, "ver_refresh", "Refresh", ButtonTone::ChipSoft, CTA_PILL_SIZE, !busy).clicked() {
                     self.spawn_manifest_fetch(ctx.clone(), false);
+                    self.spawn_engine_catalog_fetch(ctx.clone());
+                    self.refresh_builds();
+                    self.refresh_env_cache();
                 }
             },
         );
         ui.add_space(12.0);
 
-        full_surface_card(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
-                ios_segmented(
-                    ui,
-                    &mut self.springs,
-                    "ver_filter_seg",
-                    &mut self.version_filter,
-                    &[
-                        (VersionFilter::Release, "Releases"),
-                        (VersionFilter::Snapshot, "Snapshots"),
-                        (VersionFilter::All, "All"),
-                    ],
-                    78.0,
-                );
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.version_search)
-                        .margin(Margin::symmetric(10, 6))
-                        .desired_width(136.0)
-                        .hint_text("Search e.g. 26.3"),
-                );
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Server").size(12.0).color(TEXT_SECONDARY));
-                    ios_toggle(ui, &mut self.springs, "ver_inc_srv", &mut self.settings.include_server);
-                    ui.add_space(6.0);
-                    ui.label(RichText::new("Assets").size(12.0).color(TEXT_SECONDARY));
-                    ios_toggle(ui, &mut self.springs, "ver_inc_assets", &mut self.settings.include_assets);
-                });
-            });
-        });
-        ui.add_space(10.0);
+        let active_ver = self.active_mc_version();
+        let has_active_engine = self.current_build().is_some();
+        let has_active_res = self.env_cache.res_dir.is_some();
+        let narrow = ui.available_width() < 540.0;
 
-        let manifest = self.shared.lock().ok().and_then(|g| g.manifest.clone());
-        let Some(manifest) = manifest else {
-            full_surface_card(ui, |ui| {
-                ui.add_space(28.0);
-                ui.vertical_centered(|ui| {
-                    let (r, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
-                    paint_spinner(ui, r.center(), 9.0, ACCENT);
-                    ui.add_space(8.0);
-                    ui.label(RichText::new("Loading Mojang Piston Meta manifest...").size(12.5).color(TEXT_SECONDARY));
-                });
-                ui.add_space(28.0);
-            });
-            return;
-        };
-
-        let query = self.version_search.trim().to_ascii_lowercase();
+        let mut go_play = false;
+        let mut use_build: Option<usize> = None;
+        let mut remove_build: Option<usize> = None;
+        let mut install_catalog: Option<EngineCatalogItem> = None;
+        let mut install_url = false;
+        let mut install_zip = false;
         let mut to_download: Option<String> = None;
+        let mut to_switch: Option<String> = None;
 
-        full_grouped_card(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    scroll_content(ui, |ui| {
-                        let show_date = ui.available_width() >= 470.0;
-                        let filtered: Vec<_> = manifest
-                            .versions
-                            .iter()
-                            .filter(|v| {
-                                let type_ok = match self.version_filter {
-                                    VersionFilter::Release => v.kind == "release",
-                                    VersionFilter::Snapshot => v.kind == "snapshot",
-                                    VersionFilter::All => true,
-                                };
-                                type_ok && (query.is_empty() || v.id.to_ascii_lowercase().contains(&query))
-                            })
-                            .take(140)
-                            .collect();
+        let (manifest, online_engines, online_err) = self
+            .shared
+            .lock()
+            .map(|g| {
+                (
+                    g.manifest.clone(),
+                    g.online_engines.clone(),
+                    g.online_engines_error.clone(),
+                )
+            })
+            .unwrap_or((None, None, None));
 
-                        for (idx, v) in filtered.iter().enumerate() {
-                            if idx > 0 {
-                                hairline_divider(ui);
-                            }
-                            let installed = self.env_cache.installed_versions.contains(&v.id);
-                            let date = v.release_time.get(..10).unwrap_or(&v.release_time);
+        // Combine built-in hosted builds, local `.zip`s next to the launcher, and GitHub releases.
+        let mut catalog: Vec<EngineCatalogItem> = builtin_engine_catalog();
+        catalog.extend(self.local_engine_zips.iter().cloned());
+        if let Some(remote) = &online_engines {
+            catalog.extend(remote.iter().cloned());
+        }
 
-                            ui.add_space(5.0);
-                            let right_w = if installed { ROW_CHIP_SIZE.x + 104.0 } else { ROW_CHIP_SIZE.x + 12.0 };
-                            let row = SplitRow::new(ui, 28.0, right_w);
-                            row.paint_hover(ui, &mut self.springs, ("ver_row", &v.id));
-                            row.left(ui, |ui, _| {
-                                left_label(ui, 76.0, RichText::new(&v.id).size(13.0).strong().color(TEXT_PRIMARY));
-                                left_slot(ui, 86.0, 22.0, |ui| {
-                                    if v.id == PINNED_MC_VERSION {
-                                        pill_badge(ui, "HORIZON", ACCENT);
-                                    } else {
-                                        ui.label(RichText::new(&v.kind).size(11.5).color(TEXT_TERTIARY));
-                                    }
-                                });
-                                if show_date {
-                                    left_label(ui, 92.0, RichText::new(date).monospace().size(11.0).color(TEXT_SECONDARY));
-                                }
-                            });
-                            row.right(ui, |ui| {
-                                let (lbl, tone) = if installed {
-                                    ("Verify", ButtonTone::ChipSoft)
+        let playable: HashSet<String> = self.playable_versions().into_iter().collect();
+        let installed_engine_vers: HashSet<String> = self
+            .builds
+            .iter()
+            .filter_map(|b| b.mc_version.clone())
+            .collect();
+
+        // Only show Minecraft versions supported by Horizon (installed or in the engine catalog).
+        let mut supported_vers: Vec<String> = Vec::new();
+        for v in &playable {
+            supported_vers.push(v.clone());
+        }
+        for item in &catalog {
+            if let Some(v) = &item.mc_version {
+                supported_vers.push(v.clone());
+            }
+        }
+        if supported_vers.is_empty() {
+            supported_vers.push(PINNED_MC_VERSION.to_owned());
+        }
+        supported_vers.sort_by(|a, b| compare_versions(b, a));
+        supported_vers.dedup();
+
+        // ── Level 1: Hero Card (Active Version) ──
+        let hero_accent = if has_active_engine && has_active_res {
+            GREEN
+        } else if has_active_engine {
+            ACCENT
+        } else {
+            AMBER
+        };
+        full_hero_card(ui, hero_accent, |ui| {
+            let hero_subtitle = if has_active_engine && has_active_res {
+                "Ready to play · Horizon engine and game files are set up.".to_owned()
+            } else if has_active_engine {
+                "Engine installed · Open Play and click Setup & Prepare once.".to_owned()
+            } else {
+                "No engine installed yet · Pick a version below to install.".to_owned()
+            };
+            let hero_cta = |ui: &mut egui::Ui, springs: &mut SpringBank, go_play: &mut bool| {
+                if ios_button(
+                    ui,
+                    springs,
+                    "ver_hero_play",
+                    if has_active_engine { "Go to Play" } else { "Install 26.4" },
+                    ButtonTone::PrimaryPill,
+                    CTA_PILL_SIZE,
+                    !busy,
+                )
+                .clicked()
+                {
+                    *go_play = true;
+                }
+            };
+            if narrow {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!("Minecraft {active_ver}"))
+                            .size(21.0)
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.add_space(6.0);
+                    if has_active_engine {
+                        pill_badge(ui, "ACTIVE", GREEN);
+                    } else {
+                        pill_badge(ui, "NOT INSTALLED", AMBER);
+                    }
+                });
+                ui.add_space(4.0);
+                ui.add(egui::Label::new(RichText::new(&hero_subtitle).size(12.5).color(TEXT_SECONDARY)).wrap());
+                ui.add_space(10.0);
+                hero_cta(ui, &mut self.springs, &mut go_play);
+            } else {
+                let left_w = (ui.available_width() - CTA_PILL_SIZE.x - 20.0).max(180.0);
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(left_w, 0.0),
+                        Layout::top_down(Align::LEFT),
+                        |ui| {
+                            ui.set_max_width(left_w);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!("Minecraft {active_ver}"))
+                                        .size(22.0)
+                                        .strong()
+                                        .color(TEXT_PRIMARY),
+                                );
+                                ui.add_space(8.0);
+                                if has_active_engine {
+                                    pill_badge(ui, "ACTIVE", GREEN);
                                 } else {
-                                    ("Download", ButtonTone::Chip)
-                                };
-                                if ios_button(ui, &mut self.springs, ("ver_dl", &v.id), lbl, tone, ROW_CHIP_SIZE, !busy).clicked() {
-                                    self.settings.mc_version = v.id.clone();
-                                    to_download = Some(v.id.clone());
-                                }
-                                if installed {
-                                    pill_badge(ui, "INSTALLED", GREEN);
+                                    pill_badge(ui, "NOT INSTALLED", AMBER);
                                 }
                             });
-                            ui.add_space(5.0);
+                            ui.add_space(4.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&hero_subtitle).size(12.8).color(TEXT_SECONDARY),
+                                )
+                                .wrap(),
+                            );
+                        },
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        hero_cta(ui, &mut self.springs, &mut go_play);
+                    });
+                });
+            }
+        });
+        ui.add_space(14.0);
+
+        // ── Level 2: Clean Unified "Choose a Version" List (one row per version) ──
+        section_caption(ui, "Choose a version");
+        full_grouped_card(ui, |ui| {
+            for (idx, vid) in supported_vers.iter().enumerate() {
+                if idx > 0 {
+                    hairline_divider(ui);
+                }
+                let has_files = self.env_cache.installed_versions.contains(vid);
+                let can_play = playable.contains(vid);
+                let is_active = has_active_engine && *vid == active_ver;
+                let release_date = manifest
+                    .as_ref()
+                    .and_then(|m| m.versions.iter().find(|v| &v.id == vid))
+                    .map(|v| v.release_time.get(..10).unwrap_or(&v.release_time));
+
+                // Pick the best install source for this version (prefer fast local bundle if present).
+                let best_source = catalog
+                    .iter()
+                    .find(|c| {
+                        c.mc_version.as_deref() == Some(vid.as_str())
+                            && matches!(c.source, EngineSource::LocalZip(_))
+                    })
+                    .or_else(|| {
+                        catalog
+                            .iter()
+                            .find(|c| c.mc_version.as_deref() == Some(vid.as_str()))
+                    })
+                    .cloned();
+
+                let mut meta_parts: Vec<String> = Vec::new();
+                if can_play {
+                    meta_parts.push("Installed".to_owned());
+                } else if let Some(src) = &best_source {
+                    if matches!(src.source, EngineSource::LocalZip(_)) {
+                        meta_parts.push("Ready to install offline".to_owned());
+                    } else {
+                        meta_parts.push("Available to download".to_owned());
+                    }
+                    if let Some(sz) = src.size_bytes {
+                        meta_parts.push(format_size_short(sz));
+                    }
+                }
+                if let Some(date) = release_date {
+                    meta_parts.push(format!("Released {date}"));
+                }
+                if has_files {
+                    meta_parts.push("Game files ready".to_owned());
+                }
+                let subtitle = meta_parts.join(" · ");
+
+                ui.add_space(8.0);
+                let left_w = (ui.available_width() - ROW_CHIP_SIZE.x - 20.0).max(160.0);
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(left_w, 0.0),
+                        Layout::top_down(Align::LEFT),
+                        |ui| {
+                            ui.set_max_width(left_w);
+                            ui.horizontal(|ui| {
+                                status_dot(
+                                    ui,
+                                    if is_active {
+                                        GREEN
+                                    } else if can_play {
+                                        ACCENT
+                                    } else {
+                                        TEXT_TERTIARY
+                                    },
+                                );
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(format!("Minecraft {vid}"))
+                                        .size(14.5)
+                                        .strong()
+                                        .color(TEXT_PRIMARY),
+                                );
+                                ui.add_space(6.0);
+                                if is_active {
+                                    pill_badge(ui, "ACTIVE", GREEN);
+                                } else if can_play {
+                                    pill_badge(ui, "READY", ACCENT);
+                                }
+                            });
+                            ui.add_space(3.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(16.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&subtitle).size(12.0).color(TEXT_SECONDARY),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                        },
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if is_active {
+                            ui.label(RichText::new("Selected").size(12.0).color(GREEN));
+                        } else if can_play {
+                            if ios_button(ui, &mut self.springs, ("ver_use", vid), "Switch", ButtonTone::Chip, ROW_CHIP_SIZE, !busy)
+                                .on_hover_text(format!("Switch active version to Minecraft {vid}"))
+                                .clicked()
+                            {
+                                to_switch = Some(vid.clone());
+                            }
+                        } else if let Some(src) = best_source {
+                            let btn_lbl = if matches!(src.source, EngineSource::LocalZip(_)) {
+                                "Install"
+                            } else {
+                                "Download"
+                            };
+                            if ios_button(ui, &mut self.springs, ("ver_get_eng", vid), btn_lbl, ButtonTone::Chip, ROW_CHIP_SIZE, !busy)
+                                .on_hover_text(format!("Install the Horizon engine for Minecraft {vid}"))
+                                .clicked()
+                            {
+                                install_catalog = Some(src);
+                            }
                         }
                     });
                 });
+                ui.add_space(8.0);
+            }
         });
+        ui.add_space(12.0);
 
+        // ── Level 3: Collapsible "Advanced & Custom Engines" (hidden by default for new users) ──
+        let adv_badge = format!("{} installed", self.builds.len());
+        collapsible_section_header(
+            ui,
+            &mut self.springs,
+            "ver_adv_hdr",
+            "Advanced & custom engines",
+            &adv_badge,
+            TEXT_SECONDARY,
+            &mut self.show_advanced_engines,
+        );
+        if self.show_advanced_engines {
+            ui.add_space(6.0);
+            full_grouped_card(ui, |ui| {
+                // Installed engines management
+                if !self.builds.is_empty() {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("Installed engines")
+                            .size(11.8)
+                            .strong()
+                            .color(TEXT_SECONDARY),
+                    );
+                    ui.add_space(4.0);
+                    for (idx, b) in self.builds.iter().enumerate() {
+                        if idx > 0 {
+                            hairline_divider(ui);
+                        }
+                        let is_active = idx == self.selected_build;
+                        let removable = b.root.parent().is_some_and(|p| p == default_engine_dir().as_path());
+                        let b_ver = b.target_mc_version().to_owned();
+                        ui.add_space(4.0);
+                        let right_w = ROW_CHIP_SIZE.x * 2.0 + 14.0;
+                        let row = SplitRow::new(ui, 28.0, right_w);
+                        row.paint_hover(ui, &mut self.springs, ("eng_row", idx));
+                        row.left(ui, |ui, left_w| {
+                            status_dot(ui, if is_active { GREEN } else { TEXT_TERTIARY });
+                            left_label(
+                                ui,
+                                74.0,
+                                RichText::new(format!("MC {b_ver}")).size(12.8).strong().color(TEXT_PRIMARY),
+                            );
+                            if !narrow {
+                                left_label(
+                                    ui,
+                                    (left_w - 100.0).max(40.0),
+                                    RichText::new(&b.label).size(12.0).color(TEXT_SECONDARY),
+                                );
+                            }
+                        });
+                        row.right(ui, |ui| {
+                            if ios_button(ui, &mut self.springs, ("eng_ver", idx), "Verify", ButtonTone::ChipSoft, ROW_CHIP_SIZE, !busy)
+                                .on_hover_text(format!("Re-verify official Mojang files for Minecraft {b_ver}"))
+                                .clicked()
+                            {
+                                to_download = Some(b_ver);
+                            }
+                            if removable {
+                                if ios_button(ui, &mut self.springs, ("eng_rm", idx), "Remove", ButtonTone::ChipSoft, ROW_CHIP_SIZE, !busy)
+                                    .on_hover_text("Delete this engine version (keeps worlds, mods & skins)")
+                                    .clicked()
+                                {
+                                    remove_build = Some(idx);
+                                }
+                            } else if !is_active
+                                && ios_button(ui, &mut self.springs, ("eng_use", idx), "Use", ButtonTone::Chip, ROW_CHIP_SIZE, !busy).clicked()
+                            {
+                                use_build = Some(idx);
+                            }
+                        });
+                        ui.add_space(4.0);
+                    }
+                    hairline_divider(ui);
+                }
+
+                // Engine download sources (Hosted, Local bundles, GitHub releases)
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Engine sources & nightlies")
+                            .size(11.8)
+                            .strong()
+                            .color(TEXT_SECONDARY),
+                    );
+                    if online_engines.is_none() {
+                        ui.add_space(6.0);
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                        paint_spinner(ui, r.center(), 5.0, ACCENT);
+                        ui.label(RichText::new("Checking GitHub…").size(11.0).color(TEXT_TERTIARY));
+                    } else if let Some(err) = &online_err
+                        && catalog.is_empty()
+                    {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(format!("Offline ({err})")).size(11.0).color(TEXT_TERTIARY));
+                    }
+                });
+                ui.add_space(4.0);
+                for (cidx, item) in catalog.iter().enumerate() {
+                    if cidx > 0 {
+                        hairline_divider(ui);
+                    }
+                    let is_local = matches!(item.source, EngineSource::LocalZip(_));
+                    let already = item
+                        .mc_version
+                        .as_ref()
+                        .is_some_and(|v| installed_engine_vers.contains(v));
+                    ui.add_space(4.0);
+                    let row = SplitRow::new(ui, 26.0, ROW_CHIP_SIZE.x + 12.0);
+                    row.paint_hover(ui, &mut self.springs, ("eng_cat", cidx));
+                    row.left(ui, |ui, left_w| {
+                        status_dot(ui, if already { GREEN } else if is_local { ACCENT } else { AMBER });
+                        let size_txt = item
+                            .size_bytes
+                            .map(|b| format!(" · {}", format_size_short(b)))
+                            .unwrap_or_default();
+                        let label = if narrow {
+                            format!("{}{}", item.title, size_txt)
+                        } else {
+                            format!("{} — {}{}", item.title, item.detail, size_txt)
+                        };
+                        left_label(
+                            ui,
+                            (left_w - 22.0).max(80.0),
+                            RichText::new(label).size(12.0).color(TEXT_PRIMARY),
+                        );
+                    });
+                    row.right(ui, |ui| {
+                        let (btn_lbl, tone) = match (is_local, already) {
+                            (true, false) => ("Install", ButtonTone::Chip),
+                            (true, true) => ("Reinstall", ButtonTone::ChipSoft),
+                            (false, false) => ("Download", ButtonTone::Chip),
+                            (false, true) => ("Update", ButtonTone::ChipSoft),
+                        };
+                        if ios_button(ui, &mut self.springs, ("eng_cat_btn", cidx), btn_lbl, tone, ROW_CHIP_SIZE, !busy)
+                            .clicked()
+                        {
+                            install_catalog = Some(item.clone());
+                        }
+                    });
+                    ui.add_space(4.0);
+                }
+                hairline_divider(ui);
+                ui.add_space(6.0);
+
+                // Custom URL & Import .zip
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                    ui.label(RichText::new("Custom URL").size(12.0).color(TEXT_SECONDARY));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings.engine_url)
+                            .margin(Margin::symmetric(10, 6))
+                            .desired_width((ui.available_width() - 2.0 * ROW_CHIP_SIZE.x - 40.0).clamp(140.0, 340.0))
+                            .hint_text("https://…/horizon-engine-26.4-windows-x64.zip"),
+                    );
+                    if ios_button(ui, &mut self.springs, "eng_add_url", "Download", ButtonTone::Chip, ROW_CHIP_SIZE, !busy && !self.settings.engine_url.trim().is_empty())
+                        .clicked()
+                    {
+                        install_url = true;
+                    }
+                    if ios_button(ui, &mut self.springs, "eng_add_zip", "Import .zip", ButtonTone::ChipSoft, ROW_CHIP_SIZE, !busy)
+                        .clicked()
+                    {
+                        install_zip = true;
+                    }
+                });
+                ui.add_space(6.0);
+                hairline_divider(ui);
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(10.0, 6.0);
+                    ui.label(RichText::new("Mojang sync options").size(12.0).color(TEXT_SECONDARY));
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Server").size(12.0).color(TEXT_SECONDARY));
+                        ios_toggle(ui, &mut self.springs, "ver_inc_srv", &mut self.settings.include_server);
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Assets").size(12.0).color(TEXT_SECONDARY));
+                        ios_toggle(ui, &mut self.springs, "ver_inc_assets", &mut self.settings.include_assets);
+                    });
+                });
+                ui.add_space(4.0);
+            });
+        }
+
+        if go_play {
+            if has_active_engine {
+                self.switch_tab(Tab::Play);
+            } else if let Some(first) = catalog.first().cloned() {
+                install_catalog = Some(first);
+            }
+        }
+        if let Some(item) = install_catalog {
+            match item.source {
+                EngineSource::LocalZip(path) => {
+                    self.spawn_install_engine(ctx.clone(), Some(path), String::new());
+                }
+                EngineSource::RemoteUrl(url) => {
+                    self.spawn_install_engine(ctx.clone(), None, url);
+                }
+            }
+        }
+        if let Some(idx) = use_build {
+            self.select_build(idx);
+            let v = self.active_mc_version();
+            self.notify(format!("Switched to Minecraft {v}"), ACCENT);
+        }
+        if let Some(idx) = remove_build
+            && let Some(b) = self.builds.get(idx).cloned()
+        {
+            match delete_engine_build(&b.root) {
+                Ok(()) => {
+                    self.refresh_builds();
+                    if let Some(i) = self.builds.iter().position(|x| x.target_mc_version() == active_ver) {
+                        self.select_build(i);
+                    } else if !self.builds.is_empty() {
+                        self.select_build(0);
+                    }
+                    self.refresh_env_cache();
+                    self.notify(format!("Removed engine for Minecraft {}", b.target_mc_version()), AMBER);
+                }
+                Err(err) => {
+                    Self::push_log(&self.shared, format!("[ERROR] {err}"));
+                    self.notify(err, RED);
+                }
+            }
+        }
+        if install_url {
+            self.spawn_download_engine(ctx.clone());
+        } else if install_zip
+            && let Some(zip) = rfd::FileDialog::new()
+                .add_filter("Horizon engine archive", &["zip"])
+                .set_title("Import Horizon engine .zip")
+                .pick_file()
+        {
+            self.spawn_install_engine(ctx.clone(), Some(zip), String::new());
+        }
+        if let Some(vid) = to_switch
+            && self.select_mc_version(&vid)
+        {
+            self.notify(format!("Switched to Minecraft {vid}"), ACCENT);
+        }
         if let Some(vid) = to_download {
             self.spawn_download_version(ctx.clone(), vid);
         }
@@ -3135,8 +3685,6 @@ impl HorizonOfflineApp {
                     full_grouped_card(ui, |ui| {
                         text_setting_row(ui, label_w, "Auto-join server", &mut self.settings.server_address, "optional host:port (offline/LAN)", None);
                         hairline_divider(ui);
-                        text_setting_row(ui, label_w, "MC version", &mut self.settings.mc_version, PINNED_MC_VERSION, Some(130.0));
-                        hairline_divider(ui);
                         text_setting_row(ui, label_w, "Extra args", &mut self.settings.extra_args, "e.g. --render-distance 16", None);
                         hairline_divider(ui);
                         ui.add_space(5.0);
@@ -3462,23 +4010,26 @@ impl eframe::App for HorizonOfflineApp {
         handle_frameless_resize(ctx);
 
         let want_logs = self.show_logs;
-        let (busy, status, progress, logs_snapshot, needs_refresh, prepared_dir, downloaded_java) = {
+        let (busy, status, progress, logs_snapshot, needs_refresh, prepared_dir, downloaded_java, installed_engine) = {
             if let Ok(mut g) = self.shared.lock() {
                 let nr = std::mem::take(&mut g.needs_refresh);
                 let pd = g.last_prepared_dir.take();
                 let jh = g.last_java_home.take();
+                let ie = g.last_installed_engine.take();
                 let logs = if want_logs { g.logs.clone() } else { Vec::new() };
                 let status = if g.busy { g.status.clone() } else { String::new() };
-                (g.busy, status, g.progress, logs, nr, pd, jh)
+                (g.busy, status, g.progress, logs, nr, pd, jh, ie)
             } else {
-                (false, String::new(), 0.0, Vec::new(), false, None, None)
+                (false, String::new(), 0.0, Vec::new(), false, None, None, None)
             }
         };
 
         let mut env_dirty = false;
         if let Some(dir) = prepared_dir {
-            self.settings.resources_dir = dir.to_string_lossy().into_owned();
-            self.save_current_settings();
+            if !is_managed_resources_dir(&dir) {
+                self.settings.resources_dir = dir.to_string_lossy().into_owned();
+                self.save_current_settings();
+            }
             env_dirty = true;
         }
         if let Some(java_dir) = downloaded_java {
@@ -3488,6 +4039,13 @@ impl eframe::App for HorizonOfflineApp {
         }
         if needs_refresh {
             self.refresh_builds();
+            if let Some(root) = installed_engine
+                && let Some(idx) = self.builds.iter().position(|b| b.root == root)
+            {
+                self.select_build(idx);
+                let ver = self.active_mc_version();
+                self.notify(format!("Switched to Minecraft {ver}"), GREEN);
+            }
             self.refresh_mods();
             self.refresh_packs();
             env_dirty = true;
@@ -3939,7 +4497,13 @@ impl eframe::App for HorizonOfflineApp {
                                     scroll_content(ui, |ui| self.ui_play_tab(ui, ctx, busy));
                                 });
                         }
-                        Tab::Versions => self.ui_versions_tab(ui, ctx, busy),
+                        Tab::Versions => {
+                            egui::ScrollArea::vertical()
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    scroll_content(ui, |ui| self.ui_versions_tab(ui, ctx, busy));
+                                });
+                        }
                         Tab::Skins => self.ui_skins_tab(ui, ctx),
                         Tab::Packs => self.ui_packs_tab(ui),
                         Tab::Mods => self.ui_mods_tab(ui, ctx, busy),

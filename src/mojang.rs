@@ -42,6 +42,7 @@ pub struct LatestVersions {
 #[derive(Clone, Debug, Deserialize)]
 pub struct ManifestVersion {
     pub id: String,
+    #[allow(dead_code)]
     #[serde(rename = "type")]
     pub kind: String,
     pub url: String,
