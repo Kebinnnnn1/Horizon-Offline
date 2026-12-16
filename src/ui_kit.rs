@@ -40,6 +40,11 @@ pub const AMBER: Color32 = Color32::from_rgb(251, 191, 36); // #FBBF24
 pub const RED: Color32 = Color32::from_rgb(248, 113, 113); // #F87171
 
 pub const APP_ICON_PNG: &[u8] = include_bytes!("../assets/app_icon.png");
+const GEIST_REGULAR_TTF: &[u8] = include_bytes!("../assets/fonts/Geist-Regular.ttf");
+const GEIST_SEMIBOLD_TTF: &[u8] = include_bytes!("../assets/fonts/Geist-SemiBold.ttf");
+const GEIST_MONO_TTF: &[u8] = include_bytes!("../assets/fonts/GeistMono-Regular.ttf");
+const BRICOLAGE_HEADING_TTF: &[u8] =
+    include_bytes!("../assets/fonts/BricolageGrotesqueHeading-SemiBold.ttf");
 
 pub fn horizon_window_icon() -> Option<egui::IconData> {
     eframe::icon_data::from_png_bytes(APP_ICON_PNG).ok()
@@ -118,6 +123,10 @@ impl SpringBank {
         damping: f32,
         response: f32,
     ) -> f32 {
+        if crate::theme::active().reduced_motion {
+            self.springs.insert(id, Spring::new(target, damping, response));
+            return target;
+        }
         let dt = ctx.input(|i| i.stable_dt);
         let spring = self
             .springs
@@ -197,48 +206,39 @@ pub fn with_alpha(c: Color32, alpha: u8) -> Color32 {
 }
 
 pub fn configure_theme_and_fonts(ctx: &egui::Context) {
-    #[cfg(any(windows, target_os = "macos"))]
-    {
-        let mut fonts = FontDefinitions::default();
-        #[cfg(windows)]
-        let ui_candidates = [
-            r"C:\Windows\Fonts\SegUIVar.ttf",
-            r"C:\Windows\Fonts\segoeui.ttf",
-        ];
-        #[cfg(target_os = "macos")]
-        let ui_candidates = [
-            "/System/Library/Fonts/SFNS.ttf",
-            "/System/Library/Fonts/SFCompact.ttf",
-            "/System/Library/Fonts/Supplemental/Arial.ttf",
-        ];
-        if let Some(bytes) = ui_candidates.iter().find_map(|p| std::fs::read(p).ok()) {
-            fonts
-                .font_data
-                .insert("native_ui".to_owned(), FontData::from_owned(bytes).into());
-            if let Some(fam) = fonts.families.get_mut(&FontFamily::Proportional) {
-                fam.insert(0, "native_ui".to_owned());
-            }
-        }
-        #[cfg(windows)]
-        let mono_candidates = [
-            r"C:\Windows\Fonts\CascadiaMono.ttf",
-            r"C:\Windows\Fonts\consola.ttf",
-        ];
-        #[cfg(target_os = "macos")]
-        let mono_candidates = [
-            "/System/Library/Fonts/SFNSMono.ttf",
-            "/System/Library/Fonts/Supplemental/Andale Mono.ttf",
-        ];
-        if let Some(bytes) = mono_candidates.iter().find_map(|p| std::fs::read(p).ok()) {
-            fonts
-                .font_data
-                .insert("native_mono".to_owned(), FontData::from_owned(bytes).into());
-            if let Some(fam) = fonts.families.get_mut(&FontFamily::Monospace) {
-                fam.insert(0, "native_mono".to_owned());
-            }
-        }
-        ctx.set_fonts(fonts);
+    let mut fonts = FontDefinitions::default();
+    fonts.font_data.insert(
+        "geist_regular".to_owned(),
+        FontData::from_static(GEIST_REGULAR_TTF).into(),
+    );
+    fonts.font_data.insert(
+        "geist_semibold".to_owned(),
+        FontData::from_static(GEIST_SEMIBOLD_TTF).into(),
+    );
+    fonts.font_data.insert(
+        "geist_mono".to_owned(),
+        FontData::from_static(GEIST_MONO_TTF).into(),
+    );
+    fonts.font_data.insert(
+        "bricolage_heading".to_owned(),
+        FontData::from_static(BRICOLAGE_HEADING_TTF).into(),
+    );
+    if let Some(fam) = fonts.families.get_mut(&FontFamily::Proportional) {
+        fam.insert(0, "geist_semibold".to_owned());
+        fam.insert(0, "geist_regular".to_owned());
     }
+    if let Some(fam) = fonts.families.get_mut(&FontFamily::Monospace) {
+        fam.insert(0, "geist_mono".to_owned());
+    }
+    fonts.families.insert(
+        FontFamily::Name("bricolage".into()),
+        vec![
+            "bricolage_heading".to_owned(),
+            "geist_semibold".to_owned(),
+            "geist_regular".to_owned(),
+        ],
+    );
+    ctx.set_fonts(fonts);
 
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = Vec2::new(8.0, 6.0);
@@ -247,46 +247,62 @@ pub fn configure_theme_and_fonts(ctx: &egui::Context) {
     style.spacing.combo_height = 240.0;
     style.interaction.tooltip_delay = 0.22;
     style.animation_time = 0.12;
+    ctx.set_style(style);
 
-    let mut visuals = egui::Visuals::dark();
-    visuals.window_fill = CANVAS;
-    visuals.panel_fill = CANVAS;
-    visuals.extreme_bg_color = INPUT_BG;
-    visuals.faint_bg_color = SURFACE;
-    visuals.window_stroke = Stroke::new(1.0_f32, CARD_STROKE);
-    visuals.popup_shadow = egui::epaint::Shadow {
-        offset: [0, 8],
-        blur: 20,
-        spread: 0,
-        color: Color32::from_black_alpha(130),
+    apply_theme_visuals(ctx, crate::theme::active());
+}
+
+/// Applies the active `(Appearance, UiStyle)` tokens to egui's global `Visuals` live.
+pub fn apply_theme_visuals(ctx: &egui::Context, t: crate::theme::ThemeTokens) {
+    let mut style = (*ctx.style()).clone();
+    style.animation_time = if t.reduced_motion { 0.0 } else { 0.12 };
+    let mut visuals = if t.is_dark() {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
     };
+    visuals.window_fill = if t.is_glass() { t.panel_bg } else { t.page_bg };
+    visuals.panel_fill = if t.is_glass() { Color32::TRANSPARENT } else { t.page_bg };
+    visuals.extreme_bg_color = t.input_bg;
+    visuals.faint_bg_color = t.surface_bg;
+    visuals.override_text_color = None;
+    visuals.hyperlink_color = t.accent_soft;
+    visuals.window_corner_radius = t.panel_radius();
+    visuals.window_stroke = Stroke::new(1.0_f32, t.border);
+    visuals.selection.bg_fill = with_alpha(t.accent, 64);
+    visuals.selection.stroke = Stroke::new(2.0_f32, t.accent_soft);
 
-    visuals.widgets.noninteractive.bg_fill = SURFACE;
-    visuals.widgets.noninteractive.weak_bg_fill = SURFACE;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, HAIRLINE);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(8);
+    let r = t.control_radius();
+    visuals.widgets.noninteractive.bg_fill = t.surface_bg;
+    visuals.widgets.noninteractive.weak_bg_fill = t.surface_bg;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, t.hairline);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, t.ink_secondary);
+    visuals.widgets.noninteractive.corner_radius = r;
 
-    visuals.widgets.inactive.bg_fill = CONTROL_BG;
-    visuals.widgets.inactive.weak_bg_fill = CONTROL_BG;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, CARD_STROKE);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
+    visuals.widgets.inactive.bg_fill = t.input_bg;
+    visuals.widgets.inactive.weak_bg_fill = t.input_bg;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, t.border);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, t.ink_primary);
+    visuals.widgets.inactive.corner_radius = r;
 
-    visuals.widgets.hovered.bg_fill = CONTROL_HOVER;
-    visuals.widgets.hovered.weak_bg_fill = CONTROL_HOVER;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(56, 76, 114));
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
+    visuals.widgets.hovered.bg_fill = t.input_focus_bg;
+    visuals.widgets.hovered.weak_bg_fill = t.input_focus_bg;
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, t.border_hover);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, t.ink_primary);
+    visuals.widgets.hovered.corner_radius = r;
 
-    visuals.widgets.active.bg_fill = CONTROL_HOVER;
-    visuals.widgets.active.weak_bg_fill = CONTROL_HOVER;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
-    visuals.widgets.active.corner_radius = CornerRadius::same(8);
+    visuals.widgets.active.bg_fill = t.input_focus_bg;
+    visuals.widgets.active.weak_bg_fill = t.input_focus_bg;
+    visuals.widgets.active.bg_stroke = Stroke::new(2.0_f32, t.accent_soft);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, t.ink_primary);
+    visuals.widgets.active.corner_radius = r;
 
-    visuals.selection.bg_fill = blend_over(INPUT_BG, ACCENT, 0.35);
-    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
+    visuals.widgets.open.bg_fill = t.panel_bg;
+    visuals.widgets.open.weak_bg_fill = t.panel_bg;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, t.border);
+    visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, t.ink_primary);
+    visuals.widgets.open.corner_radius = r;
+
     style.visuals = visuals;
     ctx.set_style(style);
 }
@@ -360,11 +376,12 @@ pub fn window_ctrl_btn(
         if pressed { 0.08 } else { 0.16 },
     );
 
+    let th = crate::theme::active();
     let is_close = matches!(kind, WinCtrl::Close);
     let bg_target = if is_close {
-        Color32::from_rgb(212, 58, 62)
+        Color32::from_rgb(216, 52, 58)
     } else {
-        CONTROL_HOVER
+        th.control_hover
     };
     if hover > 0.01 {
         let scale = 1.0 - 0.05 * press;
@@ -372,10 +389,11 @@ pub fn window_ctrl_btn(
         ui.painter().rect_filled(
             draw,
             CornerRadius::same(6),
-            blend_over(CHROME, bg_target, hover),
+            with_alpha(bg_target, (bg_target.a() as f32 * hover).round() as u8),
         );
     }
-    let fg = lerp_color(TEXT_SECONDARY, Color32::WHITE, hover);
+    let hover_fg = if is_close { Color32::WHITE } else { th.ink_primary };
+    let fg = lerp_color(th.ink_secondary, hover_fg, hover);
     let c = rect.center();
     let stroke = Stroke::new(1.3_f32, fg);
     let p = ui.painter();
@@ -391,7 +409,7 @@ pub fn window_ctrl_btn(
             let back = Rect::from_center_size(Pos2::new(c.x + 1.5, c.y - 1.5), Vec2::splat(7.0));
             let front = Rect::from_center_size(Pos2::new(c.x - 1.5, c.y + 1.5), Vec2::splat(7.0));
             p.rect_stroke(back, CornerRadius::same(1), Stroke::new(1.2_f32, with_alpha(fg, 170)), StrokeKind::Middle);
-            p.rect_filled(front, CornerRadius::same(1), blend_over(CHROME, bg_target, hover));
+            p.rect_filled(front, CornerRadius::same(1), th.chrome_bg);
             p.rect_stroke(front, CornerRadius::same(1), stroke, StrokeKind::Middle);
         }
         WinCtrl::Close => {
@@ -549,21 +567,23 @@ pub fn icon_refresh_button(
         if pressed { 0.08 } else { 0.16 },
     );
 
+    let th = crate::theme::active();
     let draw = Rect::from_center_size(rect.center(), rect.size() * (1.0 - 0.05 * press));
-    let bg = lerp_color(CONTROL_BG, CONTROL_HOVER, hover);
-    let border = lerp_color(Color32::from_rgb(42, 58, 92), Color32::from_rgb(76, 102, 152), hover);
+    let bg = lerp_color(th.control_bg, th.control_hover, hover);
+    let border = lerp_color(th.border, th.border_hover, hover);
+    let cr = if th.is_glass() { CornerRadius::same(14) } else { th.control_radius() };
     ui.painter().rect(
         draw,
-        CornerRadius::same(14),
+        cr,
         bg,
         Stroke::new(1.0_f32, border),
         StrokeKind::Inside,
     );
 
     let fg = if !enabled {
-        TEXT_TERTIARY
+        th.ink_disabled
     } else {
-        lerp_color(TEXT_SECONDARY, TEXT_PRIMARY, hover.max(1.0 - spin_t))
+        lerp_color(th.ink_secondary, th.ink_primary, hover.max(1.0 - spin_t))
     };
     let c = draw.center();
     let r = 5.2_f32;
@@ -661,58 +681,107 @@ pub fn section_caption(ui: &mut Ui, title: &str) {
 }
 
 pub fn surface_card() -> egui::Frame {
+    let t = crate::theme::active();
     egui::Frame::new()
-        .fill(SURFACE)
-        .stroke(Stroke::new(1.0_f32, CARD_STROKE))
-        .corner_radius(CornerRadius::same(12))
+        .fill(t.surface_bg)
+        .stroke(Stroke::new(1.0_f32, t.border))
+        .corner_radius(t.panel_radius())
         .inner_margin(Margin::symmetric(16, 14))
 }
 
 pub fn grouped_card() -> egui::Frame {
+    let t = crate::theme::active();
     egui::Frame::new()
-        .fill(SURFACE)
-        .stroke(Stroke::new(1.0_f32, CARD_STROKE))
-        .corner_radius(CornerRadius::same(12))
+        .fill(t.surface_bg)
+        .stroke(Stroke::new(1.0_f32, t.border))
+        .corner_radius(t.panel_radius())
         .inner_margin(Margin::symmetric(16, 8))
 }
 
-/// Renders a `surface_card()` that ALWAYS spans the full available width cleanly (never shrinks
-/// to content width on rows that only contain short horizontal controls).
-pub fn full_surface_card(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
-    let w = (ui.available_width() - 34.0).max(120.0);
-    surface_card().show(ui, |ui| {
-        ui.set_min_width(w);
-        ui.set_max_width(w);
-        add_contents(ui);
-    });
-}
-
-/// Renders a `grouped_card()` that ALWAYS spans the full available width cleanly so stacked cards
-/// align flush left-to-right on every tab and window size.
-pub fn full_grouped_card(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
-    let w = (ui.available_width() - 34.0).max(120.0);
-    grouped_card().show(ui, |ui| {
-        ui.set_min_width(w);
-        ui.set_max_width(w);
-        add_contents(ui);
-    });
-}
-
-/// Clean elevated hero card with subtle accent border for primary status & CTA.
-pub fn full_hero_card(ui: &mut Ui, accent: Color32, add_contents: impl FnOnce(&mut Ui)) {
-    let w = (ui.available_width() - 38.0).max(120.0);
-    let fill = blend_over(SURFACE, accent, 0.06);
-    let rim = blend_over(CARD_STROKE, accent, 0.28);
-    egui::Frame::new()
-        .fill(fill)
-        .stroke(Stroke::new(1.0_f32, rim))
-        .corner_radius(CornerRadius::same(14))
-        .inner_margin(Margin::symmetric(18, 16))
+/// Paints a genuine Gaussian-blurred frosted-glass card (or solid Blocks plate) behind `add_contents`.
+pub fn frosted_panel_card(
+    ui: &mut Ui,
+    margin: Margin,
+    tint_fill: Color32,
+    border: Color32,
+    elevated_shadow: bool,
+    add_contents: impl FnOnce(&mut Ui),
+) {
+    let t = crate::theme::active();
+    let pad_x = (margin.left as f32) + (margin.right as f32) + 2.0;
+    let w = (ui.available_width() - pad_x).max(120.0);
+    let bg_idx = ui.painter().add(egui::Shape::Noop);
+    let resp = egui::Frame::new()
+        .fill(Color32::TRANSPARENT)
+        .stroke(Stroke::NONE)
+        .inner_margin(margin)
         .show(ui, |ui| {
             ui.set_min_width(w);
             ui.set_max_width(w);
             add_contents(ui);
         });
+    let mut bg_shapes = Vec::new();
+    let rect = resp.response.rect;
+    {
+        let mut temp_painter = ui.painter().clone();
+        // Record shapes via a temporary layer-like collector by painting into a sub-callback?
+        // Instead, paint directly onto an off-idx painter using `Shape::Vec` via helper below:
+        let _ = &mut temp_painter;
+    }
+    collect_frosted_shapes(&mut bg_shapes, rect, t.r_panel as f32, tint_fill, border, elevated_shadow);
+    ui.painter().set(bg_idx, egui::Shape::Vec(bg_shapes));
+}
+
+fn collect_frosted_shapes(
+    out: &mut Vec<egui::Shape>,
+    rect: Rect,
+    radius: f32,
+    tint_fill: Color32,
+    border: Color32,
+    elevated_shadow: bool,
+) {
+    // Delegate to a minimal recording helper in backdrop via `paint_frosted_shapes`
+    crate::backdrop::paint_frosted_shapes(out, rect, radius, tint_fill, border, elevated_shadow);
+}
+
+/// Renders a `surface_card()` that ALWAYS spans the full available width cleanly (never shrinks
+/// to content width on rows that only contain short horizontal controls).
+pub fn full_surface_card(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    let t = crate::theme::active();
+    frosted_panel_card(
+        ui,
+        Margin::symmetric(16, 14),
+        t.surface_bg,
+        t.border,
+        true,
+        add_contents,
+    );
+}
+
+/// Renders a `grouped_card()` that ALWAYS spans the full available width cleanly so stacked cards
+/// align flush left-to-right on every tab and window size.
+pub fn full_grouped_card(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    let t = crate::theme::active();
+    frosted_panel_card(
+        ui,
+        Margin::symmetric(16, 10),
+        t.surface_bg,
+        t.border,
+        true,
+        add_contents,
+    );
+}
+
+/// Clean elevated hero card with subtle accent border for primary status & CTA.
+pub fn full_hero_card(ui: &mut Ui, accent: Color32, add_contents: impl FnOnce(&mut Ui)) {
+    let t = crate::theme::active();
+    let fill = if t.is_glass() {
+        t.panel_bg
+    } else {
+        blend_over(t.surface_bg, accent, 0.06)
+    };
+    let rim = blend_over(t.border, accent, 0.30);
+    frosted_panel_card(ui, Margin::symmetric(20, 18), fill, rim, true, add_contents);
 }
 
 /// Renders a responsive centered content column capped at `max_w` on wide/maximized screens,
@@ -783,24 +852,52 @@ pub fn ellipsize_to_width(ui: &Ui, text: &str, font: &FontId, max_px: f32) -> St
 }
 
 pub fn hairline_divider(ui: &mut Ui) {
+    let t = crate::theme::active();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
     ui.painter()
-        .line_segment([rect.left_center(), rect.right_center()], Stroke::new(1.0_f32, HAIRLINE));
+        .line_segment([rect.left_center(), rect.right_center()], Stroke::new(1.0_f32, t.hairline));
 }
 
 pub fn pill_chip(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
-    egui::Frame::new()
-        .fill(bg)
-        .stroke(Stroke::new(1.0_f32, blend_over(bg, fg, 0.22)))
-        .corner_radius(CornerRadius::same(99))
-        .inner_margin(Margin::symmetric(9, 2))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).size(10.5).strong().color(fg));
-        });
+    let t = crate::theme::active();
+    let galley = ui.painter().layout_no_wrap(
+        text.to_owned(),
+        FontId::monospace(10.0),
+        fg,
+    );
+    let w = (galley.size().x + 16.0).max(66.0);
+    let h = 22.0;
+    let r = if t.is_glass() { CornerRadius::same(11) } else { t.pill_radius() };
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+    ui.painter().rect_filled(rect, r, bg);
+    ui.painter().rect_stroke(
+        rect,
+        r,
+        Stroke::new(1.0_f32, blend_over(bg, fg, 0.30)),
+        StrokeKind::Inside,
+    );
+    let text_pos = Pos2::new(
+        rect.center().x - galley.size().x * 0.5,
+        rect.center().y - galley.size().y * 0.5,
+    );
+    ui.painter().galley(text_pos, galley, fg);
 }
 
 pub fn pill_badge(ui: &mut Ui, text: &str, color: Color32) {
-    pill_chip(ui, text, color, blend_over(SURFACE, color, 0.14));
+    let t = crate::theme::active();
+    let (fg, bg) = if t.is_dark() {
+        let dark_base = Color32::from_rgb(16, 13, 30);
+        (
+            blend_over(color, Color32::WHITE, 0.22),
+            with_alpha(blend_over(dark_base, color, 0.24), 220),
+        )
+    } else {
+        // Guarantee high WCAG contrast (> 7:1) in Light mode even for bright pastel inputs
+        let deep_fg = blend_over(color, Color32::from_rgb(17, 12, 36), 0.62);
+        let soft_bg = blend_over(Color32::from_rgb(245, 247, 253), color, 0.22);
+        (deep_fg, soft_bg)
+    };
+    pill_chip(ui, text, fg, bg);
 }
 
 // ── Tactile Spring-Animated Controls (Uniform Chip Sizes & Asymmetric Press) ─
@@ -838,11 +935,12 @@ impl SplitRow {
         let id = ui.make_persistent_id(("row_h", id_salt));
         let h = springs.animate(ui.ctx(), id, if hovered { 1.0 } else { 0.0 }, 1.0, 0.14);
         if h > 0.01 {
+            let t = crate::theme::active();
             let bg_rect = self.row_rect.expand2(Vec2::new(8.0, 3.0));
             ui.painter().rect_filled(
                 bg_rect,
-                CornerRadius::same(8),
-                blend_over(SURFACE, CONTROL_BG, 0.72 * h),
+                t.row_radius(),
+                with_alpha(t.surface_hover, (t.surface_hover.a() as f32 * h).round() as u8),
             );
         }
     }
@@ -853,7 +951,7 @@ impl SplitRow {
                 .max_rect(self.left_rect)
                 .layout(Layout::left_to_right(Align::Center)),
         );
-        left_ui.set_clip_rect(self.left_rect.intersect(ui.clip_rect()));
+        left_ui.set_clip_rect(self.left_rect.expand2(Vec2::new(0.0, 4.0)).intersect(ui.clip_rect()));
         f(&mut left_ui, self.left_rect.width());
     }
 
@@ -864,7 +962,7 @@ impl SplitRow {
                     .max_rect(right_rect)
                     .layout(Layout::right_to_left(Align::Center)),
             );
-            right_ui.set_clip_rect(right_rect.intersect(ui.clip_rect()));
+            right_ui.set_clip_rect(right_rect.expand2(Vec2::new(0.0, 4.0)).intersect(ui.clip_rect()));
             f(&mut right_ui);
         }
     }
@@ -906,7 +1004,7 @@ pub fn page_header(
     } else {
         let total_w = avail;
         let left_w = (total_w - right_w - 14.0).max(180.0);
-        let height = 66.0_f32;
+        let height = 74.0_f32;
         let (rect, _) = ui.allocate_exact_size(Vec2::new(total_w, height), Sense::hover());
 
         let left_rect = Rect::from_min_size(rect.min, Vec2::new(left_w, height));
@@ -916,9 +1014,17 @@ pub fn page_header(
                 .layout(Layout::top_down(Align::LEFT)),
         );
         left_ui.spacing_mut().item_spacing.y = 4.0;
-        left_ui.set_clip_rect(left_rect.intersect(ui.clip_rect()));
-        left_ui.add(egui::Label::new(RichText::new(title).size(27.0).strong().color(TEXT_PRIMARY)).truncate());
-        left_ui.add(egui::Label::new(RichText::new(subtitle).size(13.0).color(TEXT_SECONDARY)).truncate());
+        left_ui.set_clip_rect(left_rect.expand2(Vec2::new(0.0, 4.0)).intersect(ui.clip_rect()));
+        let t = crate::theme::active();
+        left_ui.add(
+            egui::Label::new(
+                RichText::new(title)
+                    .font(crate::theme::heading_font(27.0))
+                    .color(t.ink_primary),
+            )
+            .truncate(),
+        );
+        left_ui.add(egui::Label::new(RichText::new(subtitle).size(13.0).color(t.ink_secondary)).truncate());
 
         let right_rect = Rect::from_min_size(
             Pos2::new(rect.right() - right_w, rect.top()),
@@ -1093,13 +1199,15 @@ pub const ROW_CHIP_SIZE: Vec2 = Vec2::new(78.0, 26.0);
 #[derive(Clone, Copy)]
 #[allow(dead_code)]
 pub enum ButtonTone {
-    /// Luminous full-pill primary CTA (top-right on every page)
+    /// Horizon Primary gradient CTA (36px standard / 56px Hero Play) with glow & sheen sweep
     PrimaryPill,
-    /// Raised action chip with subtle surface & crisp 1px chip border (Rebuild, Verify, Download, Browse)
+    /// Secondary Glass button (`white/8%` rest -> `white/14%` hover -> `white/18%` active)
     Chip,
-    /// Quieter outlined chip for secondary row actions (Open, Copy IP)
+    /// Ghost / quiet button (transparent rest -> `white/6%` hover)
     ChipSoft,
-    /// Destructive action chip (Cancel)
+    /// High-contrast solid action button (white on dark / deep ink on light)
+    Solid,
+    /// Destructive action button (`#ff8a8a`, `#ff6b6b` @ 12% hover)
     Danger,
 }
 
@@ -1113,11 +1221,13 @@ pub fn ios_button(
     enabled: bool,
 ) -> egui::Response {
     let id = ui.make_persistent_id(id_salt);
-    let is_pill = matches!(tone, ButtonTone::PrimaryPill | ButtonTone::Chip | ButtonTone::ChipSoft | ButtonTone::Danger);
-    let font_size = if matches!(tone, ButtonTone::PrimaryPill) {
+    let is_hero = size.y >= 48.0;
+    let font_size = if is_hero {
+        16.0
+    } else if matches!(tone, ButtonTone::PrimaryPill | ButtonTone::Solid) {
         13.5
     } else {
-        11.8
+        12.2
     };
     let font = FontId::proportional(font_size);
 
@@ -1126,8 +1236,13 @@ pub fn ios_button(
             .size()
             .x
     });
-    let pad = if matches!(tone, ButtonTone::PrimaryPill) { 24.0 } else { 14.0 };
-    // Respect exact `size.x` so sibling buttons stay uniform; only grow minimally if text is longer.
+    let pad = if is_hero {
+        36.0
+    } else if matches!(tone, ButtonTone::PrimaryPill | ButtonTone::Solid) {
+        28.0
+    } else {
+        18.0
+    };
     let desired = Vec2::new(size.x.max(text_width + pad), size.y);
     let (rect, response) = ui.allocate_exact_size(
         desired,
@@ -1140,92 +1255,286 @@ pub fn ios_button(
     let pressed = enabled && response.is_pointer_button_down_on();
     let hovered = enabled && response.hovered();
 
-    // Asymmetric timing: snappy instant press-down (70ms), smooth spring release (150ms)
     let press_t = springs.animate(
         ui.ctx(),
         id.with("press"),
         if pressed { 1.0 } else { 0.0 },
-        if pressed { 1.0 } else { 0.90 },
-        if pressed { 0.07 } else { 0.15 },
+        if pressed { 1.0 } else { 0.92 },
+        if pressed { 0.07 } else { 0.14 },
     );
-    let hover_t = springs.animate(ui.ctx(), id.with("hover"), if hovered { 1.0 } else { 0.0 }, 1.0, 0.14);
+    let hover_t = springs.animate(
+        ui.ctx(),
+        id.with("hover"),
+        if hovered { 1.0 } else { 0.0 },
+        1.0,
+        0.14,
+    );
 
-    let scale = 1.0 - 0.032 * press_t;
-    let draw_rect = Rect::from_center_size(rect.center(), rect.size() * scale);
-    let radius = if is_pill {
-        (draw_rect.height() * 0.5).round() as u8
+    let t = crate::theme::active();
+    let draw_rect = rect;
+    let radius = if is_hero {
+        t.r_large
     } else {
-        8
+        t.r_control
     };
-
-    let (base_bg, hover_bg, base_border, hover_border, text_col) = match tone {
-        ButtonTone::PrimaryPill => (
-            ACCENT,
-            ACCENT_HOVER,
-            ACCENT_HOVER,
-            Color32::from_rgb(205, 196, 255),
-            ON_ACCENT,
-        ),
-        ButtonTone::Chip => (
-            CONTROL_BG,
-            CONTROL_HOVER,
-            Color32::from_rgb(42, 58, 92),
-            Color32::from_rgb(70, 94, 142),
-            TEXT_PRIMARY,
-        ),
-        ButtonTone::ChipSoft => (
-            Color32::from_rgb(20, 30, 51),
-            CONTROL_BG,
-            Color32::from_rgb(34, 48, 76),
-            Color32::from_rgb(56, 76, 116),
-            TEXT_SECONDARY,
-        ),
-        ButtonTone::Danger => (
-            RED,
-            Color32::from_rgb(252, 138, 138),
-            RED,
-            Color32::from_rgb(255, 170, 170),
-            Color32::from_rgb(28, 8, 8),
-        ),
-    };
-
-    let fill = if !enabled {
-        blend_over(SURFACE, CONTROL_BG, 0.35)
-    } else {
-        let c = lerp_color(base_bg, hover_bg, hover_t);
-        lerp_color(c, Color32::BLACK, press_t * 0.08)
-    };
-    let border = if !enabled {
-        HAIRLINE
-    } else {
-        lerp_color(base_border, hover_border, hover_t)
-    };
-    let fg = if !enabled {
-        TEXT_TERTIARY
-    } else if matches!(tone, ButtonTone::ChipSoft) {
-        lerp_color(TEXT_SECONDARY, TEXT_PRIMARY, hover_t)
-    } else {
-        text_col
-    };
-
+    let cr = CornerRadius::same(radius);
     let painter = ui.painter();
-    if enabled && matches!(tone, ButtonTone::PrimaryPill) && hover_t > 0.02 {
-        let glow_rect = draw_rect.expand(2.5 * hover_t);
-        painter.rect_filled(
-            glow_rect,
-            CornerRadius::same(radius.saturating_add(3)),
-            blend_over(CANVAS, ACCENT, 0.22 * hover_t),
+
+    if matches!(tone, ButtonTone::PrimaryPill) {
+        // Multi-layer soft colored glow underneath (collapses when pressed)
+        let glow_strength = (1.0 - press_t * 0.92).max(0.0);
+        if enabled && glow_strength > 0.02 {
+            for (dy, expand, a_scale) in [
+                (5.0 + 3.0 * hover_t, 5.0 + 3.5 * hover_t, 0.14 + 0.10 * hover_t),
+                (3.0 + 1.5 * hover_t, 2.0 + 1.5 * hover_t, 0.22 + 0.14 * hover_t),
+            ] {
+                let glow_rect = draw_rect
+                    .translate(Vec2::new(0.0, dy))
+                    .expand2(Vec2::new(expand * 0.55, expand * 0.35));
+                painter.rect_filled(
+                    glow_rect,
+                    CornerRadius::same(radius.saturating_add(4)),
+                    with_alpha(t.accent, (255.0 * a_scale * glow_strength).round() as u8),
+                );
+            }
+            if hover_t > 0.02 {
+                painter.rect_stroke(
+                    draw_rect.expand(1.0),
+                    CornerRadius::same(radius.saturating_add(1)),
+                    Stroke::new(1.0_f32, with_alpha(t.accent_soft, (128.0 * hover_t * glow_strength) as u8)),
+                    StrokeKind::Outside,
+                );
+            }
+        }
+
+        let base_a = if !enabled {
+            115
+        } else if pressed {
+            235 // opacity 0.92
+        } else {
+            255
+        };
+        let c1 = with_alpha(lerp_color(t.accent, t.accent_hover, hover_t * 0.55), base_a);
+        let c2 = with_alpha(lerp_color(t.accent_shift, t.accent_soft, hover_t * 0.30), base_a);
+
+        // Seamless per-vertex 135-degree diagonal gradient rounded rectangle (ZERO seam!)
+        crate::backdrop::paint_gradient_rounded_rect(painter, draw_rect, radius as f32, c1, c2);
+
+        // Inset top-edge highlight: white/22% rest -> white/28% hover
+        let top_a = ((0.22 + 0.06 * hover_t) * 255.0).round() as u8;
+        painter.line_segment(
+            [
+                Pos2::new(draw_rect.left() + radius as f32 * 0.65, draw_rect.top() + 1.0),
+                Pos2::new(draw_rect.right() - radius as f32 * 0.65, draw_rect.top() + 1.0),
+            ],
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, top_a)),
+        );
+
+        // 1px border: white/16% rest -> white/34% hover
+        let border_a = ((0.16 + 0.18 * hover_t) * 255.0).round() as u8;
+        painter.rect_stroke(
+            draw_rect,
+            cr,
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, border_a)),
+            StrokeKind::Inside,
+        );
+
+        let fg = if enabled { t.on_accent } else { with_alpha(t.on_accent, 145) };
+        painter.text(draw_rect.center(), Align2::CENTER_CENTER, label, font, fg);
+    } else if matches!(tone, ButtonTone::Solid) {
+        if enabled && hover_t > 0.02 {
+            painter.rect_filled(
+                draw_rect.translate(Vec2::new(0.0, 3.0)),
+                cr,
+                Color32::from_rgba_unmultiplied(0, 0, 0, (64.0 * hover_t * (1.0 - press_t)) as u8),
+            );
+        }
+        let op = if !enabled {
+            0.35
+        } else if pressed {
+            0.85
+        } else {
+            1.0 - 0.06 * hover_t
+        };
+        let fill = with_alpha(t.solid_bg, (op * 255.0).round() as u8);
+        painter.rect_filled(draw_rect, cr, fill);
+        painter.text(draw_rect.center(), Align2::CENTER_CENTER, label, font, t.on_solid);
+    } else {
+        let (fill, border, fg) = match tone {
+            ButtonTone::Chip => {
+                let bg = if !enabled {
+                    t.ink_at(0.04)
+                } else if pressed {
+                    t.control_pressed
+                } else {
+                    lerp_color(t.control_bg, t.control_hover, hover_t)
+                };
+                let bd = if !enabled {
+                    t.hairline
+                } else {
+                    lerp_color(t.border, t.border_hover, hover_t)
+                };
+                let fg = if enabled { t.ink_primary } else { t.ink_disabled };
+                (bg, bd, fg)
+            }
+            ButtonTone::ChipSoft => {
+                let bg = if !enabled {
+                    if t.is_dark() {
+                        t.ink_at(0.03)
+                    } else {
+                        Color32::from_rgba_unmultiplied(238, 241, 249, 175)
+                    }
+                } else if pressed {
+                    t.control_pressed
+                } else if t.is_dark() {
+                    lerp_color(Color32::TRANSPARENT, t.surface_hover, hover_t)
+                } else {
+                    lerp_color(t.control_bg, t.control_hover, hover_t)
+                };
+                let bd = if !enabled {
+                    t.hairline
+                } else if t.is_dark() {
+                    lerp_color(t.hairline, t.border, hover_t)
+                } else {
+                    lerp_color(t.border, t.border_hover, hover_t)
+                };
+                let fg = if !enabled {
+                    t.ink_disabled
+                } else if t.is_dark() {
+                    lerp_color(t.ink_secondary, t.ink_primary, hover_t)
+                } else {
+                    lerp_color(t.ink_strong, t.ink_primary, hover_t)
+                };
+                (bg, bd, fg)
+            }
+            ButtonTone::Danger => {
+                let bg = if !enabled {
+                    Color32::TRANSPARENT
+                } else if pressed {
+                    with_alpha(t.danger, 56)
+                } else {
+                    lerp_color(Color32::TRANSPARENT, t.danger_hover_bg, hover_t)
+                };
+                let bd = lerp_color(with_alpha(t.danger, 70), with_alpha(t.danger, 140), hover_t);
+                let fg = if enabled { t.danger } else { t.ink_disabled };
+                (bg, bd, fg)
+            }
+            ButtonTone::PrimaryPill | ButtonTone::Solid => unreachable!(),
+        };
+        painter.rect(
+            draw_rect,
+            cr,
+            fill,
+            Stroke::new(1.0_f32, border),
+            StrokeKind::Inside,
+        );
+        painter.text(draw_rect.center(), Align2::CENTER_CENTER, label, font, fg);
+    }
+
+    if response.has_focus() {
+        painter.rect_stroke(
+            draw_rect.expand(2.0),
+            CornerRadius::same(radius.saturating_add(2)),
+            Stroke::new(2.0_f32, t.accent_soft),
+            StrokeKind::Outside,
         );
     }
-    painter.rect(
-        draw_rect,
-        CornerRadius::same(radius),
-        fill,
-        Stroke::new(1.0_f32, border),
-        StrokeKind::Inside,
-    );
-    painter.text(draw_rect.center(), Align2::CENTER_CENTER, label, font, fg);
     response
+}
+
+/// Renders a crisp `38×38` mod icon tile (actual PNG texture when available, or a clean
+/// monogram fallback badge while loading / when no icon is provided).
+pub fn paint_mod_icon(
+    ui: &mut Ui,
+    tex: Option<&TextureHandle>,
+    fallback_name: &str,
+    accent: Color32,
+) {
+    let t = crate::theme::active();
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
+    let cr = t.control_radius();
+    let p = ui.painter();
+
+    if let Some(handle) = tex {
+        p.rect_filled(rect, cr, t.input_bg);
+        egui::Image::new((handle.id(), rect.size()))
+            .corner_radius(cr)
+            .paint_at(ui, rect);
+        p.rect_stroke(rect, cr, Stroke::new(1.0_f32, t.border), StrokeKind::Inside);
+    } else {
+        let bg = if t.is_dark() {
+            with_alpha(blend_over(Color32::from_rgb(20, 17, 36), accent, 0.22), 220)
+        } else {
+            blend_over(Color32::WHITE, accent, 0.14)
+        };
+        let fg = if t.is_dark() {
+            blend_over(accent, Color32::WHITE, 0.35)
+        } else {
+            blend_over(accent, Color32::from_rgb(17, 12, 36), 0.30)
+        };
+        p.rect(rect, cr, bg, Stroke::new(1.0_f32, blend_over(bg, fg, 0.30)), StrokeKind::Inside);
+        let initials: String = fallback_name
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .take(2)
+            .filter_map(|w| w.chars().next())
+            .map(|c| c.to_ascii_uppercase())
+            .collect();
+        let mono = if initials.is_empty() { "M".to_owned() } else { initials };
+        p.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            mono,
+            crate::theme::heading_font(14.0),
+            fg,
+        );
+    }
+}
+
+/// Horizon 56×56px Big Square Glass Icon Button (Home hero action bar: Mods, Folder, Settings).
+pub fn glass_big_icon_button(
+    ui: &mut Ui,
+    springs: &mut SpringBank,
+    id_salt: impl std::hash::Hash,
+    icon: RailIcon,
+    tooltip: &str,
+) -> egui::Response {
+    let id = ui.make_persistent_id(("big_icon_btn", id_salt));
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(56.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let hovered = resp.hovered();
+    let pressed = resp.is_pointer_button_down_on();
+    let hover_t = springs.animate(ui.ctx(), id.with("h"), if hovered { 1.0 } else { 0.0 }, 1.0, 0.14);
+    let t = crate::theme::active();
+
+    let fill = if pressed {
+        t.control_pressed
+    } else if t.is_glass() {
+        if t.is_dark() {
+            lerp_color(Color32::from_rgba_unmultiplied(24, 20, 44, 152), Color32::from_rgba_unmultiplied(44, 38, 72, 180), hover_t)
+        } else {
+            lerp_color(Color32::from_rgba_unmultiplied(255, 255, 255, 198), Color32::from_rgba_unmultiplied(255, 255, 255, 236), hover_t)
+        }
+    } else {
+        lerp_color(t.control_bg, t.control_hover, hover_t)
+    };
+    let border = lerp_color(t.border, t.border_hover, hover_t);
+    let icon_col = lerp_color(t.ink_strong, t.ink_primary, hover_t);
+
+    let p = ui.painter();
+    crate::backdrop::paint_frosted_rect(p, rect, t.r_large as f32, fill, border, false);
+    if resp.has_focus() {
+        p.rect_stroke(
+            rect.expand(2.0),
+            CornerRadius::same(t.r_large.saturating_add(2)),
+            Stroke::new(2.0_f32, t.accent_soft),
+            StrokeKind::Outside,
+        );
+    }
+    paint_rail_icon(p, rect.center(), icon, icon_col);
+    resp.on_hover_text(tooltip)
 }
 
 /// Interactive dashboard summary tile with tactile spring press, border brighten & subtle chevron.
@@ -1257,19 +1566,30 @@ pub fn quick_stat_tile(
         if pressed { 0.07 } else { 0.15 },
     );
 
+    let th = crate::theme::active();
     let scale = 1.0 - 0.02 * press_t;
     let draw = Rect::from_center_size(rect.center(), rect.size() * scale);
-    let fill = lerp_color(SURFACE, CONTROL_BG, hover_t * 0.65);
-    let border = lerp_color(CARD_STROKE, blend_over(CARD_STROKE, dot_color, 0.45), hover_t);
+    let fill = if th.is_glass() {
+        if th.is_dark() {
+            lerp_color(th.surface_bg, Color32::from_rgba_unmultiplied(36, 31, 62, 175), hover_t)
+        } else {
+            lerp_color(th.surface_bg, Color32::from_rgba_unmultiplied(255, 255, 255, 234), hover_t)
+        }
+    } else {
+        lerp_color(th.surface_bg, th.surface_hover, hover_t)
+    };
+    let border = lerp_color(th.border, blend_over(th.border, dot_color, 0.50), hover_t);
 
     let p = ui.painter();
-    p.rect(
-        draw,
-        CornerRadius::same(11),
-        fill,
-        Stroke::new(1.0_f32, border),
-        StrokeKind::Inside,
-    );
+    crate::backdrop::paint_frosted_rect(p, draw, th.r_row as f32, fill, border, true);
+    if resp.has_focus() {
+        p.rect_stroke(
+            draw.expand(1.5),
+            th.row_radius(),
+            Stroke::new(1.5_f32, th.accent),
+            StrokeKind::Outside,
+        );
+    }
 
     // Top row: colored status dot + uppercase caption + subtle right chevron
     let top_y = draw.top() + 16.0;
@@ -1278,8 +1598,8 @@ pub fn quick_stat_tile(
         Pos2::new(draw.left() + 25.0, top_y),
         Align2::LEFT_CENTER,
         caption.to_ascii_uppercase(),
-        FontId::proportional(10.0),
-        TEXT_TERTIARY,
+        FontId::monospace(9.8),
+        th.ink_tertiary,
     );
     let chev_x = draw.right() - 14.0 + 2.0 * hover_t;
     paint_chevron(
@@ -1287,7 +1607,7 @@ pub fn quick_stat_tile(
         Pos2::new(chev_x, top_y),
         4.2,
         0.0,
-        lerp_color(TEXT_TERTIARY, TEXT_SECONDARY, hover_t),
+        lerp_color(th.ink_tertiary, th.ink_secondary, hover_t),
     );
 
     // Middle: bold value + hint (ellipsized cleanly so text never cuts mid-letter)
@@ -1301,14 +1621,14 @@ pub fn quick_stat_tile(
         Align2::LEFT_CENTER,
         val_fit,
         val_font,
-        TEXT_PRIMARY,
+        th.ink_primary,
     );
     p.text(
         Pos2::new(draw.left() + 13.0, draw.top() + 51.0),
         Align2::LEFT_CENTER,
         hint_fit,
         hint_font,
-        lerp_color(TEXT_TERTIARY, TEXT_SECONDARY, hover_t),
+        lerp_color(th.ink_tertiary, th.ink_secondary, hover_t),
     );
 
     resp
@@ -1337,12 +1657,13 @@ pub fn collapsible_section_header(
     let hover_t = springs.animate(ui.ctx(), id.with("h"), if resp.hovered() { 1.0 } else { 0.0 }, 1.0, 0.14);
     let rot_t = springs.animate(ui.ctx(), id.with("rot"), if *expanded { 1.0 } else { 0.0 }, 1.0, 0.18);
 
+    let th = crate::theme::active();
     let p = ui.painter();
     if hover_t > 0.01 {
         p.rect_filled(
             rect,
-            CornerRadius::same(8),
-            blend_over(CANVAS, SURFACE, 0.85 * hover_t),
+            th.control_radius(),
+            with_alpha(th.surface_hover, (th.surface_hover.a() as f32 * hover_t * 1.4).min(255.0) as u8),
         );
     }
 
@@ -1351,14 +1672,14 @@ pub fn collapsible_section_header(
         Pos2::new(rect.left() + 10.0, rect.center().y),
         4.6,
         rot_t,
-        lerp_color(TEXT_TERTIARY, TEXT_PRIMARY, hover_t.max(rot_t * 0.5)),
+        lerp_color(th.ink_tertiary, th.ink_primary, hover_t.max(rot_t * 0.5)),
     );
     p.text(
         Pos2::new(rect.left() + 22.0, rect.center().y),
         Align2::LEFT_CENTER,
         title.to_ascii_uppercase(),
-        FontId::proportional(10.8),
-        lerp_color(TEXT_SECONDARY, TEXT_PRIMARY, hover_t),
+        FontId::monospace(10.2),
+        lerp_color(th.ink_secondary, th.ink_primary, hover_t),
     );
 
     // Right status pill + subtle hint ("Show" / "Hide")
@@ -1369,26 +1690,36 @@ pub fn collapsible_section_header(
         Align2::RIGHT_CENTER,
         hint,
         FontId::proportional(11.0),
-        lerp_color(TEXT_TERTIARY, TEXT_SECONDARY, hover_t),
+        lerp_color(th.ink_tertiary, th.ink_secondary, hover_t),
     );
 
     if !badge_text.is_empty() {
-        let font = FontId::proportional(10.0);
+        let font = FontId::monospace(9.8);
         let tw = ui.fonts(|f| f.layout_no_wrap(badge_text.to_owned(), font.clone(), Color32::WHITE).size().x);
-        let pill_w = tw + 16.0;
+        let pill_w = tw + 18.0;
         let pill_r = Rect::from_min_size(
-            Pos2::new(rect.right() - 44.0 - pill_w, rect.center().y - 9.0),
-            Vec2::new(pill_w, 18.0),
+            Pos2::new(rect.right() - 44.0 - pill_w, rect.center().y - 11.0),
+            Vec2::new(pill_w, 22.0),
         );
-        let bg = blend_over(CANVAS, badge_color, 0.16);
+        let (fg, bg) = if th.is_dark() {
+            (
+                blend_over(badge_color, Color32::WHITE, 0.25),
+                with_alpha(blend_over(Color32::from_rgb(14, 12, 26), badge_color, 0.28), 230),
+            )
+        } else {
+            (
+                blend_over(badge_color, Color32::from_rgb(17, 12, 36), 0.35),
+                blend_over(Color32::WHITE, badge_color, 0.18),
+            )
+        };
         p.rect(
             pill_r,
-            CornerRadius::same(99),
+            th.pill_radius(),
             bg,
-            Stroke::new(1.0_f32, blend_over(bg, badge_color, 0.25)),
+            Stroke::new(1.0_f32, blend_over(bg, fg, 0.32)),
             StrokeKind::Inside,
         );
-        p.text(pill_r.center(), Align2::CENTER_CENTER, badge_text, font, badge_color);
+        p.text(pill_r.center(), Align2::CENTER_CENTER, badge_text, font, fg);
     }
 
     toggled
@@ -1441,17 +1772,19 @@ pub fn show_floating_toast(
             if resp.clicked() {
                 dismissed = true;
             }
-            let bg = with_alpha(blend_over(SURFACE, t.accent, 0.12), alpha);
-            let border = with_alpha(blend_over(CARD_STROKE, t.accent, 0.48), alpha);
+            let th = crate::theme::active();
+            let bg = with_alpha(blend_over(th.panel_bg, t.accent, 0.14), alpha);
+            let border = with_alpha(blend_over(th.border, t.accent, 0.48), alpha);
+            let r = if th.is_glass() { CornerRadius::same(17) } else { th.control_radius() };
             let p = ui.painter();
             p.rect_filled(
                 rect.translate(Vec2::new(0.0, 3.0)),
-                CornerRadius::same(17),
-                Color32::from_black_alpha((alpha as f32 * 0.35) as u8),
+                r,
+                Color32::from_black_alpha((alpha as f32 * 0.30) as u8),
             );
             p.rect(
                 rect,
-                CornerRadius::same(17),
+                r,
                 bg,
                 Stroke::new(1.0_f32, border),
                 StrokeKind::Inside,
@@ -1470,7 +1803,7 @@ pub fn show_floating_toast(
                 Align2::LEFT_CENTER,
                 &t.message,
                 font,
-                with_alpha(TEXT_PRIMARY, alpha),
+                with_alpha(th.ink_primary, alpha),
             );
 
             // Subtle shrinking progress underline
@@ -1521,24 +1854,33 @@ pub fn paint_sidebar_item(
         if pressed { 0.07 } else { 0.15 },
     );
 
+    let th = crate::theme::active();
     let p = ui.painter();
     let draw = Rect::from_center_size(rect.center(), rect.size() * (1.0 - 0.028 * press_t));
     if hover_t > 0.01 && active_mix < 0.85 {
         p.rect_filled(
             draw,
-            CornerRadius::same(10),
-            blend_over(CHROME, CONTROL_BG, (1.0 - active_mix) * hover_t * 0.9),
+            th.control_radius(),
+            with_alpha(th.surface_hover, (th.surface_hover.a() as f32 * (1.0 - active_mix) * hover_t * 1.4).min(255.0) as u8),
+        );
+    }
+    if resp.has_focus() {
+        p.rect_stroke(
+            draw,
+            th.control_radius(),
+            Stroke::new(1.5_f32, th.accent),
+            StrokeKind::Inside,
         );
     }
 
     let icon_col = lerp_color(
-        lerp_color(TEXT_SECONDARY, TEXT_PRIMARY, hover_t * 0.7),
-        ACCENT,
+        lerp_color(th.ink_secondary, th.ink_primary, hover_t * 0.7),
+        th.accent_soft,
         active_mix,
     );
     let text_col = lerp_color(
-        lerp_color(TEXT_SECONDARY, TEXT_PRIMARY, hover_t * 0.85),
-        TEXT_PRIMARY,
+        lerp_color(th.ink_secondary, th.ink_primary, hover_t * 0.85),
+        th.ink_primary,
         active_mix,
     );
 
@@ -1566,9 +1908,9 @@ pub fn paint_sidebar_item(
                 Vec2::new(pw, 17.0),
             );
             let bg = if active_mix > 0.5 {
-                blend_over(CHROME, ACCENT, 0.28)
+                with_alpha(th.accent, 42)
             } else {
-                PILL_BG
+                th.pill_bg
             };
             p.rect_filled(pr, CornerRadius::same(9), bg);
             p.text(
@@ -1576,7 +1918,7 @@ pub fn paint_sidebar_item(
                 Align2::CENTER_CENTER,
                 txt,
                 font,
-                if active_mix > 0.5 { ACCENT_HOVER } else { TEXT_SECONDARY },
+                if active_mix > 0.5 { th.accent_soft } else { th.ink_secondary },
             );
         }
         resp
@@ -1618,9 +1960,24 @@ pub fn ios_toggle(ui: &mut Ui, springs: &mut SpringBank, id_salt: impl std::hash
         if pressed { 0.08 } else { 0.14 },
     );
 
-    let track_bg = lerp_color(Color32::from_rgb(38, 49, 74), ACCENT, t);
+    let th = crate::theme::active();
+    let track_off = if th.is_dark() {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 44)
+    } else {
+        Color32::from_rgb(176, 184, 210)
+    };
+    let track_bg = lerp_color(track_off, th.accent, t);
+    let r = if th.is_glass() { CornerRadius::same(11) } else { th.control_radius() };
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(11), track_bg);
+    painter.rect_filled(rect, r, track_bg);
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect.expand(2.0),
+            r,
+            Stroke::new(1.5_f32, th.accent),
+            StrokeKind::Outside,
+        );
+    }
 
     let knob_h = rect.height() - 4.0;
     let knob_w = knob_h + 3.5 * press;
@@ -1656,26 +2013,62 @@ pub fn ios_segmented<T: Copy + PartialEq>(
     }
     let id = ui.make_persistent_id(id_salt);
     let active_idx = options.iter().position(|(v, _)| v == selected).unwrap_or(0);
-    let h = 28.0_f32;
-    let total_w = seg_w * options.len() as f32 + 4.0;
+    let h = 30.0_f32;
+    let font = FontId::proportional(12.0);
+    // Auto-measure every label so no segmented tab can EVER cut off text!
+    let max_label_w = options
+        .iter()
+        .map(|(_, lbl)| {
+            ui.fonts(|f| f.layout_no_wrap((*lbl).to_owned(), font.clone(), Color32::WHITE).size().x)
+        })
+        .fold(0.0_f32, f32::max);
+    let eff_seg_w = seg_w.max((max_label_w + 22.0).ceil());
+    let total_w = eff_seg_w * options.len() as f32 + 4.0;
 
+    let th = crate::theme::active();
     let (outer, _) = ui.allocate_exact_size(Vec2::new(total_w, h), Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(outer, CornerRadius::same(8), INPUT_BG);
-
-    let thumb_idx = springs.animate(ui.ctx(), id.with("seg"), active_idx as f32, 1.0, 0.18);
-    let thumb_rect = Rect::from_min_size(
-        Pos2::new(outer.left() + 2.0 + thumb_idx * seg_w, outer.top() + 2.0),
-        Vec2::new(seg_w, h - 4.0),
+    let outer_r = if th.is_glass() { th.large_radius() } else { th.control_radius() };
+    let track_bg = if th.is_dark() {
+        th.input_bg
+    } else {
+        Color32::from_rgb(225, 229, 242)
+    };
+    painter.rect(
+        outer,
+        outer_r,
+        track_bg,
+        Stroke::new(1.0_f32, th.border),
+        StrokeKind::Inside,
     );
-    painter.rect_filled(thumb_rect, CornerRadius::same(6), CONTROL_HOVER);
+
+    let thumb_idx = springs.animate(ui.ctx(), id.with("seg"), active_idx as f32, 1.0, 0.16);
+    let thumb_rect = Rect::from_min_size(
+        Pos2::new(outer.left() + 2.0 + thumb_idx * eff_seg_w, outer.top() + 2.0),
+        Vec2::new(eff_seg_w, h - 4.0),
+    );
+    let thumb_r = if th.is_glass() { th.control_radius() } else { CornerRadius::same(2) };
+    let (thumb_bg, thumb_border) = if th.is_dark() {
+        (
+            Color32::from_rgba_unmultiplied(107, 75, 255, 96),
+            with_alpha(th.accent_soft, 120),
+        )
+    } else {
+        (Color32::WHITE, Color32::from_rgb(184, 190, 216))
+    };
+    painter.rect(
+        thumb_rect,
+        thumb_r,
+        thumb_bg,
+        Stroke::new(1.0_f32, thumb_border),
+        StrokeKind::Inside,
+    );
 
     let mut changed = false;
-    let font = FontId::proportional(12.0);
     for (idx, (val, label)) in options.iter().enumerate() {
         let seg_rect = Rect::from_min_size(
-            Pos2::new(outer.left() + 2.0 + idx as f32 * seg_w, outer.top() + 2.0),
-            Vec2::new(seg_w, h - 4.0),
+            Pos2::new(outer.left() + 2.0 + idx as f32 * eff_seg_w, outer.top() + 2.0),
+            Vec2::new(eff_seg_w, h - 4.0),
         );
         let resp = ui.interact(seg_rect, id.with(idx), Sense::click());
         if resp.hovered() {
@@ -1685,8 +2078,17 @@ pub fn ios_segmented<T: Copy + PartialEq>(
             *selected = *val;
             changed = true;
         }
+        if resp.has_focus() {
+            painter.rect_stroke(
+                seg_rect.shrink(0.5),
+                thumb_r,
+                Stroke::new(2.0_f32, th.accent_soft),
+                StrokeKind::Inside,
+            );
+        }
         let dist = (thumb_idx - idx as f32).abs().clamp(0.0, 1.0);
-        let col = lerp_color(TEXT_PRIMARY, TEXT_SECONDARY, dist);
+        let active_col = if th.is_dark() { th.ink_primary } else { th.accent };
+        let col = lerp_color(active_col, th.ink_secondary, dist);
         painter.text(seg_rect.center(), Align2::CENTER_CENTER, *label, font.clone(), col);
     }
     changed
@@ -1698,14 +2100,15 @@ pub fn ios_progress_bar(ui: &mut Ui, springs: &mut SpringBank, target: f32, busy
     let smooth = springs
         .animate(ui.ctx(), id, target.clamp(0.0, 1.0), 1.0, 0.22)
         .clamp(0.0, 1.0);
+    let th = crate::theme::active();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width.max(60.0), 4.0), Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(2), PILL_BG);
+    painter.rect_filled(rect, CornerRadius::same(2), th.pill_bg);
 
     let fill_w = rect.width() * smooth;
     if fill_w > 1.0 {
         let fill_rect = Rect::from_min_size(rect.min, Vec2::new(fill_w, rect.height()));
-        let base_col = if smooth >= 0.995 && !busy { GREEN } else { ACCENT };
+        let base_col = if smooth >= 0.995 && !busy { th.live } else { th.accent };
         painter.rect_filled(fill_rect, CornerRadius::same(2), base_col);
 
         if busy {

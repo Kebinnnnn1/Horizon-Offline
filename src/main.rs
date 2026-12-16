@@ -1,39 +1,54 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod backdrop;
 mod horizon;
+mod i18n;
 mod lan_sync;
+mod mod_catalog;
 mod mojang;
+mod theme;
 mod ui_kit;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
+use backdrop::{BackdropSpec, BackdropState};
 use eframe::egui::{
     self, Align, Color32, CornerRadius, CursorIcon, Id, Layout, Margin, Pos2, Rect, RichText,
     Sense, Stroke, StrokeKind, TextureHandle, Vec2, ViewportCommand,
 };
+use i18n::tr;
+use theme::{Appearance, ThemeTokens, UiStyle};
 use horizon::{
-    EngineCatalogItem, EngineSource, HorizonBuild, LaunchOptions, LauncherSettings, ModInfo,
-    PINNED_MC_VERSION, ResourcePackInfo, ShaderPackInfo, SkinEntry, apply_performance_preset,
-    builtin_engine_catalog, check_lan_firewall_ready, closest_existing_dir, compare_versions,
-    configure_lan_firewall, decode_valid_skin_png, default_engine_dir, default_java_runtime_dir,
-    default_resources_dir, default_skins_dir, delete_all_engines, delete_engine_build,
-    detect_java_home, detect_lan_ipv4, discover_horizon_builds, discover_local_engine_zips,
-    download_horizon_engine, exe_dir, fetch_online_engine_releases, format_size_short,
-    has_prepared_resources, import_resource_pack, import_shader_pack, import_skin_png,
+    DataPackInfo, EngineCatalogItem, EngineSource, HorizonBuild, LaunchOptions, LauncherSettings,
+    ModInfo, PINNED_MC_VERSION, ResourcePackInfo, ShaderPackInfo, SkinEntry, WorldSaveInfo,
+    apply_performance_preset, builtin_engine_catalog, check_lan_firewall_ready,
+    closest_existing_dir, compare_versions, configure_lan_firewall, decode_valid_skin_png,
+    default_engine_dir, default_java_runtime_dir, default_resources_dir, default_skins_dir,
+    delete_all_engines, delete_data_pack, delete_engine_build, delete_mod, detect_java_home,
+    detect_lan_ipv4, discover_horizon_builds, discover_local_engine_zips, download_horizon_engine,
+    exe_dir, extract_hmod_icon_png, fetch_online_engine_releases, format_size_short,
+    has_prepared_resources,
+    import_data_pack, import_resource_pack, import_shader_pack, import_skin_png,
     install_horizon_engine_zip, is_managed_resources_dir, launch_horizon_client, load_settings,
-    materialize_mod_content_junctions, open_folder_in_explorer, read_latest_crash_summary,
-    read_research_lock_pin, redact_endpoints, run_horizon_prepare, save_settings,
-    scan_installed_mc_versions, scan_installed_mods, scan_resource_packs, scan_saved_skins,
-    scan_shader_packs, set_mod_enabled, set_picked_shader_pack, set_resource_pack_enabled,
+    materialize_mod_content_junctions, move_resource_pack, open_folder_in_explorer,
+    read_latest_crash_summary, read_research_lock_pin, redact_endpoints, run_horizon_prepare,
+    save_settings, scan_data_packs, scan_installed_mc_versions, scan_installed_mods,
+    scan_resource_packs, scan_saved_skins, scan_shader_packs, scan_worlds, set_all_mods_enabled,
+    set_data_pack_enabled, set_mod_enabled, set_picked_shader_pack, set_resource_pack_enabled,
 };
 use lan_sync::{
     DiscoveredHost, LAN_SYNC_PORT, LanModHost, LanModManifest, ModSyncDiff, apply_mod_sync,
     compute_enabled_hmod_manifest, compute_sync_diff, fetch_host_manifest, register_lan_skin,
     spawn_lan_discovery_listener, upload_skin_to_lan_host,
+};
+use mod_catalog::{
+    CatalogIndex, CatalogKind, CatalogProject, CatalogVersion, decode_png_rgba,
+    fetch_catalog_index, fetch_or_load_icon_rgba, format_downloads, install_catalog_project,
+    load_cached_catalog,
 };
 use mojang::{
     DEFAULT_JAVA_COMPONENT, DownloadOptions, VersionManifest, download_java_runtime,
@@ -42,16 +57,15 @@ use mojang::{
 #[cfg(not(target_os = "macos"))]
 use ui_kit::{WinCtrl, handle_frameless_resize, window_ctrl_btn};
 use ui_kit::{
-    ACCENT, AMBER, ButtonTone, CANVAS, CHROME, CONTROL_HOVER, CTA_PILL_SIZE, GREEN, HAIRLINE,
-    PILL_BG, RED, ROW_CHIP_SIZE, RailIcon, SURFACE, SplitRow, SpringBank, TEXT_PRIMARY,
-    TEXT_SECONDARY, TEXT_TERTIARY, ToastState, blend_over, build_skin_head_texture,
-    build_skin_preview_texture, collapsible_section_header, compact_path, configure_theme_and_fonts,
-    full_grouped_card, full_hero_card, full_surface_card, hairline_divider,
-    horizon_window_icon, icon_refresh_button, ios_button, ios_progress_bar, ios_segmented,
-    ios_toggle, left_label, load_horizon_logo_texture, page_header,
-    paint_sidebar_item, paint_spinner, pill_badge, quick_stat_tile,
+    ACCENT, AMBER, ButtonTone, CANVAS, CTA_PILL_SIZE, GREEN, HAIRLINE, RED, ROW_CHIP_SIZE,
+    RailIcon, SplitRow, SpringBank, TEXT_SECONDARY, TEXT_TERTIARY, ToastState, apply_theme_visuals,
+    blend_over, build_skin_head_texture, build_skin_preview_texture, collapsible_section_header,
+    compact_path, configure_theme_and_fonts, full_grouped_card, full_hero_card, full_surface_card,
+    glass_big_icon_button, hairline_divider, horizon_window_icon, icon_refresh_button, ios_button,
+    ios_progress_bar, ios_segmented, ios_toggle, left_label, load_horizon_logo_texture,
+    page_header, paint_mod_icon, paint_sidebar_item, paint_spinner, pill_badge, quick_stat_tile,
     responsive_container, scroll_content, section_caption, show_floating_toast, split_row,
-    status_dot,
+    status_dot, with_alpha,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -69,7 +83,7 @@ impl Tab {
         (Tab::Play, RailIcon::Play, "Play", "Play Horizon (Ctrl+1)"),
         (Tab::Versions, RailIcon::Versions, "Versions", "Minecraft Versions (Ctrl+2)"),
         (Tab::Skins, RailIcon::Skins, "Skins", "Custom Skin (Ctrl+3)"),
-        (Tab::Packs, RailIcon::Packs, "Packs", "Shaders & Resource Packs (Ctrl+4)"),
+        (Tab::Packs, RailIcon::Packs, "Packs", "Shaders, Resource Packs & Data Packs (Ctrl+4)"),
         (Tab::Mods, RailIcon::Mods, "Mods", "Mods & LAN Sync (Ctrl+5)"),
     ];
 }
@@ -78,6 +92,36 @@ impl Tab {
 enum PackSubTab {
     Shaders,
     ResourcePacks,
+    DataPacks,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FilterMode {
+    All,
+    Enabled,
+    Disabled,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ModsSubTab {
+    Installed,
+    Browse,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CatalogKindFilter {
+    All,
+    Mods,
+    Native,
+    Shaders,
+    ResourcePacks,
+    DataPacks,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CatalogSort {
+    Downloads,
+    Name,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -111,6 +155,13 @@ struct SharedWorker {
     pending_lan_sync: Option<PendingLanSync>,
     lan_sync_notice: Option<(String, bool)>,
     lan_probing: bool,
+    catalog_index: Option<Arc<CatalogIndex>>,
+    catalog_loading: bool,
+    catalog_online: bool,
+    catalog_error: Option<String>,
+    catalog_installing: Option<String>,
+    catalog_notice: Option<(String, bool)>,
+    catalog_needs_refresh: bool,
 }
 
 /// Cached disk/environment probes refreshed only on startup, settings save, or worker completion —
@@ -142,6 +193,13 @@ impl Default for SharedWorker {
             pending_lan_sync: None,
             lan_sync_notice: None,
             lan_probing: false,
+            catalog_index: None,
+            catalog_loading: false,
+            catalog_online: false,
+            catalog_error: None,
+            catalog_installing: None,
+            catalog_notice: None,
+            catalog_needs_refresh: false,
         }
     }
 }
@@ -156,6 +214,23 @@ struct HorizonOfflineApp {
     mods: Vec<ModInfo>,
     shaders: Vec<ShaderPackInfo>,
     resource_packs: Vec<ResourcePackInfo>,
+    worlds: Vec<WorldSaveInfo>,
+    selected_world: String,
+    data_packs: Vec<DataPackInfo>,
+    mods_subtab: ModsSubTab,
+    mods_search: String,
+    mods_filter: FilterMode,
+    show_lan_sync: bool,
+    catalog_kind: CatalogKindFilter,
+    catalog_sort: CatalogSort,
+    catalog_search: String,
+    catalog_fetched_once: bool,
+    mod_icons: HashMap<String, Option<TextureHandle>>,
+    mod_icon_requested: HashSet<String>,
+    icon_req_tx: mpsc::Sender<(String, String, PathBuf)>,
+    ready_icons: Arc<Mutex<Vec<(String, Option<(u32, u32, Vec<u8>)>)>>>,
+    packs_search: String,
+    packs_filter: FilterMode,
     skins: Vec<SkinEntry>,
     skin_preview: Option<TextureHandle>,
     skin_head: Option<TextureHandle>,
@@ -177,6 +252,8 @@ struct HorizonOfflineApp {
     shared: Arc<Mutex<SharedWorker>>,
     cancel: Arc<AtomicBool>,
     springs: SpringBank,
+    backdrop: BackdropState,
+    last_theme_key: (Appearance, UiStyle, bool),
     logo: Option<TextureHandle>,
 }
 
@@ -197,6 +274,12 @@ impl HorizonOfflineApp {
         let mods = scan_installed_mods(&game_dir);
         let shaders = scan_shader_packs(&game_dir);
         let resource_packs = scan_resource_packs(&game_dir);
+        let worlds = scan_worlds(&game_dir);
+        let selected_world = worlds.first().map(|w| w.folder.clone()).unwrap_or_default();
+        let data_packs = worlds
+            .first()
+            .map(|w| scan_data_packs(&w.path))
+            .unwrap_or_default();
         let skins = scan_saved_skins();
 
         let lan_hosting_flag = Arc::new(AtomicBool::new(false));
@@ -210,6 +293,34 @@ impl HorizonOfflineApp {
             move || repaint_ctx.request_repaint(),
         );
 
+        let (icon_req_tx, icon_req_rx) = mpsc::channel::<(String, String, PathBuf)>();
+        let ready_icons: Arc<Mutex<Vec<(String, Option<(u32, u32, Vec<u8>)>)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        {
+            let rx = Arc::new(Mutex::new(icon_req_rx));
+            for _ in 0..3 {
+                let rx_c = Arc::clone(&rx);
+                let out_c = Arc::clone(&ready_icons);
+                let repaint = cc.egui_ctx.clone();
+                thread::spawn(move || {
+                    loop {
+                        let job = rx_c.lock().ok().and_then(|r| r.recv().ok());
+                        let Some((id, url, gdir)) = job else { break };
+                        let decoded = fetch_or_load_icon_rgba(&gdir, &id, &url);
+                        if let Ok(mut q) = out_c.lock() {
+                            q.push((id, decoded));
+                        }
+                        repaint.request_repaint();
+                    }
+                });
+            }
+        }
+
+        let init_theme_key = (Appearance::Dark, settings.ui_style, settings.reduced_motion);
+        let init_tokens = ThemeTokens::resolve(Appearance::Dark, init_theme_key.1, init_theme_key.2);
+        theme::set_active(init_tokens);
+        apply_theme_visuals(&cc.egui_ctx, init_tokens);
+
         let mut app = Self {
             tab: Tab::Play,
             pack_subtab: PackSubTab::Shaders,
@@ -220,6 +331,23 @@ impl HorizonOfflineApp {
             mods,
             shaders,
             resource_packs,
+            worlds,
+            selected_world,
+            data_packs,
+            mods_subtab: ModsSubTab::Installed,
+            mods_search: String::new(),
+            mods_filter: FilterMode::All,
+            show_lan_sync: false,
+            catalog_kind: CatalogKindFilter::Mods,
+            catalog_sort: CatalogSort::Downloads,
+            catalog_search: String::new(),
+            catalog_fetched_once: false,
+            mod_icons: HashMap::new(),
+            mod_icon_requested: HashSet::new(),
+            icon_req_tx,
+            ready_icons,
+            packs_search: String::new(),
+            packs_filter: FilterMode::All,
             skins,
             skin_preview: None,
             skin_head: None,
@@ -241,9 +369,16 @@ impl HorizonOfflineApp {
             shared: Arc::new(Mutex::new(SharedWorker::default())),
             cancel: Arc::new(AtomicBool::new(false)),
             springs: SpringBank::default(),
+            backdrop: BackdropState::default(),
+            last_theme_key: init_theme_key,
             logo,
         };
         app.restore_selected_build();
+        if let Some(cached) = load_cached_catalog(&PathBuf::from(&app.settings.game_dir))
+            && let Ok(mut g) = app.shared.lock()
+        {
+            g.catalog_index = Some(Arc::new(cached));
+        }
         app.refresh_env_cache();
         app.sync_skin_preview(&cc.egui_ctx);
         app.spawn_manifest_fetch(cc.egui_ctx.clone(), true);
@@ -393,6 +528,24 @@ impl HorizonOfflineApp {
         let game_dir = PathBuf::from(&self.settings.game_dir);
         self.shaders = scan_shader_packs(&game_dir);
         self.resource_packs = scan_resource_packs(&game_dir);
+        self.worlds = scan_worlds(&game_dir);
+        if !self.worlds.iter().any(|w| w.folder == self.selected_world) {
+            self.selected_world = self
+                .worlds
+                .first()
+                .map(|w| w.folder.clone())
+                .unwrap_or_default();
+        }
+        self.refresh_data_packs();
+    }
+
+    fn refresh_data_packs(&mut self) {
+        self.data_packs = self
+            .worlds
+            .iter()
+            .find(|w| w.folder == self.selected_world)
+            .map(|w| scan_data_packs(&w.path))
+            .unwrap_or_default();
     }
 
     fn refresh_skins(&mut self) {
@@ -1129,141 +1282,147 @@ impl HorizonOfflineApp {
             if trimmed.is_empty() { "Player" } else { trimmed }.to_owned()
         };
 
-        // ── 1. Friendly Hero Readiness & Launch Card ──
-        let hero_accent = if ready_to_play { ACCENT } else { AMBER };
-        let hero_inner_w = (ui.available_width() - 36.0).max(160.0);
-        egui::Frame::new()
-            .fill(blend_over(SURFACE, hero_accent, 0.04))
-            .stroke(Stroke::new(1.0_f32, blend_over(ui_kit::CARD_STROKE, hero_accent, 0.25)))
-            .corner_radius(CornerRadius::same(14))
-            .inner_margin(Margin::symmetric(18, 16))
-            .show(ui, |ui| {
-                ui.set_min_width(hero_inner_w);
-                ui.set_max_width(hero_inner_w);
-                let avail = ui.available_width();
-                let stacked = avail < 560.0;
+        // ── 1. Horizon Glass Hero Card (real Gaussian-blurred frosted glass + 56px Play + 56x56 icons) ──
+        let th = theme::active();
+        let hero_accent = if ready_to_play { th.accent } else { th.warn };
+        let win_w = ctx.screen_rect().width();
+        let wide_hero = win_w >= 1280.0;
+        full_hero_card(ui, hero_accent, |ui| {
 
-                let render_cta = |ui: &mut egui::Ui, springs: &mut SpringBank, do_launch: &mut bool, do_engine: &mut bool, do_prepare: &mut bool| {
-                    let cta_sz = Vec2::new(142.0, 36.0);
+                // Top Identity Row (clickable avatar + Bricolage heading + readiness subtitle)
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    let (av_rect, av_resp) = ui.allocate_exact_size(Vec2::splat(48.0), Sense::click());
+                    if av_resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    let av_border = if av_resp.hovered() { th.accent } else { th.border };
+                    ui.painter().rect(
+                        av_rect,
+                        th.row_radius(),
+                        th.input_bg,
+                        Stroke::new(1.2_f32, av_border),
+                        StrokeKind::Inside,
+                    );
+                    if let Some(tex) = self.skin_head.as_ref() {
+                        let inner = av_rect.shrink(4.0);
+                        egui::Image::new((tex.id(), inner.size()))
+                            .corner_radius(CornerRadius::same(6))
+                            .paint_at(ui, inner);
+                    } else if let Some(tex) = self.logo.as_ref() {
+                        let inner = av_rect.shrink(7.0);
+                        egui::Image::new((tex.id(), inner.size()))
+                            .corner_radius(CornerRadius::same(6))
+                            .paint_at(ui, inner);
+                    }
+                    let dot_pos = Pos2::new(av_rect.right() - 5.0, av_rect.bottom() - 5.0);
+                    ui.painter().circle_filled(dot_pos, 5.5, th.panel_bg);
+                    ui.painter().circle_filled(dot_pos, 3.6, if ready_to_play { th.live } else { th.warn });
+                    if av_resp.on_hover_text(tr("Customize your Minecraft skin")).clicked() {
+                        jump_tab = Some(Tab::Skins);
+                    }
+
+                    ui.vertical(|ui| {
+                        ui.add_space(3.0);
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        let greeting = if ready_to_play {
+                            format!("Ready to play, {display_name}")
+                        } else {
+                            format!("Welcome, {display_name}")
+                        };
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(greeting)
+                                    .font(theme::heading_font(23.0))
+                                    .color(th.ink_primary),
+                            )
+                            .truncate(),
+                        );
+                        let subtitle = if ready_to_play {
+                            format!("Minecraft {ver} is set up locally — jump in anytime with zero login.")
+                        } else if !has_engine {
+                            "Step 1 of 2 · Click Download Engine to install Horizon.".to_owned()
+                        } else {
+                            format!("Step 2 of 2 · Click Setup & Prepare to sync Minecraft {ver} & Java 25.")
+                        };
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(subtitle).size(12.5).color(th.ink_secondary),
+                            )
+                            .truncate(),
+                        );
+                    });
+                });
+
+                ui.add_space(14.0);
+
+                // Horizon Hero Action Bar: 56px Primary Play + 56x56 Big Square Icon Buttons
+                // >= 1280px: single horizontal line; < 1280px: cleanly stacks quick-config below
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    let hero_cta_sz = Vec2::new(178.0, 56.0);
                     if ready_to_play {
-                        if ios_button(ui, springs, "cta_play", "Play Offline", ButtonTone::PrimaryPill, cta_sz, !busy)
-                            .on_hover_text("Launch Horizon offline with your current skin, mods & performance settings")
+                        if ios_button(ui, &mut self.springs, "cta_play", tr("Play Offline"), ButtonTone::PrimaryPill, hero_cta_sz, !busy)
+                            .on_hover_text(tr("Launch Horizon offline with your current skin, mods & settings"))
                             .clicked()
                         {
-                            *do_launch = true;
+                            do_launch = true;
                         }
                     } else if !has_engine {
-                        if ios_button(ui, springs, "cta_dl_eng", "Download Engine", ButtonTone::PrimaryPill, cta_sz, !busy)
-                            .on_hover_text("Step 1 of 2: Download the Horizon engine")
+                        if ios_button(ui, &mut self.springs, "cta_dl_eng", tr("Download Engine"), ButtonTone::PrimaryPill, hero_cta_sz, !busy)
+                            .on_hover_text(tr("Step 1 of 2: Download the Horizon engine"))
                             .clicked()
                         {
-                            *do_engine = true;
+                            do_engine = true;
                         }
-                    } else if ios_button(ui, springs, "cta_prep_now", "Setup & Prepare", ButtonTone::PrimaryPill, cta_sz, !busy)
-                        .on_hover_text("Step 2 of 2: Auto-download official Minecraft files, Java 25 & prepare Horizon")
+                    } else if ios_button(ui, &mut self.springs, "cta_prep_now", tr("Setup & Prepare"), ButtonTone::PrimaryPill, hero_cta_sz, !busy)
+                        .on_hover_text(tr("Step 2 of 2: Sync Minecraft files, Java 25 & prepare Horizon"))
                         .clicked()
                     {
-                        *do_prepare = true;
+                        do_prepare = true;
                     }
-                };
 
-                let render_identity = |ui: &mut egui::Ui, skin_head: Option<&TextureHandle>, logo: Option<&TextureHandle>, jump_tab: &mut Option<Tab>| {
-                    ui.horizontal_centered(|ui| {
-                        ui.spacing_mut().item_spacing.x = 14.0;
-                        // Clickable avatar portrait (custom skin head or Horizon emblem)
-                        let (av_rect, av_resp) = ui.allocate_exact_size(Vec2::splat(48.0), Sense::click());
-                        if av_resp.hovered() {
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        }
-                        let av_border = if av_resp.hovered() { ACCENT } else { ui_kit::CARD_STROKE };
-                        ui.painter().rect(
-                            av_rect,
-                            CornerRadius::same(11),
-                            ui_kit::INPUT_BG,
-                            Stroke::new(1.2_f32, av_border),
-                            StrokeKind::Inside,
-                        );
-                        if let Some(tex) = skin_head {
-                            let inner = av_rect.shrink(4.0);
-                            egui::Image::new((tex.id(), inner.size()))
-                                .corner_radius(CornerRadius::same(6))
-                                .paint_at(ui, inner);
-                        } else if let Some(tex) = logo {
-                            let inner = av_rect.shrink(7.0);
-                            egui::Image::new((tex.id(), inner.size()))
-                                .corner_radius(CornerRadius::same(6))
-                                .paint_at(ui, inner);
-                        }
-                        // Live readiness badge dot inside bottom-right corner of avatar
-                        let dot_pos = Pos2::new(av_rect.right() - 5.0, av_rect.bottom() - 5.0);
-                        ui.painter().circle_filled(dot_pos, 5.5, SURFACE);
-                        ui.painter().circle_filled(dot_pos, 3.6, if ready_to_play { GREEN } else { AMBER });
-                        if av_resp.on_hover_text("Customize your Minecraft skin").clicked() {
-                            *jump_tab = Some(Tab::Skins);
-                        }
+                    if glass_big_icon_button(ui, &mut self.springs, "hero_mods", RailIcon::Mods, tr("Mods & Catalog")).clicked() {
+                        jump_tab = Some(Tab::Mods);
+                    }
+                    if glass_big_icon_button(ui, &mut self.springs, "hero_packs", RailIcon::Packs, tr("Shaders, Resource Packs & Data Packs")).clicked() {
+                        jump_tab = Some(Tab::Packs);
+                    }
+                    if glass_big_icon_button(ui, &mut self.springs, "hero_settings", RailIcon::Settings, tr("Instance & Launcher Settings")).clicked() {
+                        jump_tab = Some(Tab::Settings);
+                    }
 
-                        ui.vertical(|ui| {
-                            ui.add_space(5.0);
-                            ui.spacing_mut().item_spacing.y = 3.0;
-                            let greeting = if ready_to_play {
-                                format!("Ready to play, {display_name}")
-                            } else {
-                                format!("Welcome, {display_name}")
-                            };
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(greeting).size(20.0).strong().color(TEXT_PRIMARY),
-                                )
-                                .truncate(),
-                            );
-                            let subtitle = if ready_to_play {
-                                format!("Minecraft {ver} is set up locally — jump in anytime with zero login.")
-                            } else if !has_engine {
-                                "Step 1 of 2 · Click Download Engine to install Horizon.".to_owned()
-                            } else {
-                                format!("Step 2 of 2 · Click Setup & Prepare to sync Minecraft {ver} & Java 25.")
-                            };
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(subtitle).size(12.0).color(TEXT_SECONDARY),
-                                )
-                                .truncate(),
-                            );
+                    if wide_hero {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ios_button(
+                                ui,
+                                &mut self.springs,
+                                "hero_open_dir",
+                                tr("Game Folder"),
+                                ButtonTone::Chip,
+                                Vec2::new(112.0, 36.0),
+                                true,
+                            )
+                            .clicked()
+                            {
+                                let _ = open_folder_in_explorer(&game_dir);
+                            }
+                            pill_badge(ui, &format!("MC {ver}"), th.accent_soft);
                         });
-                    });
-                };
-
-                if stacked {
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(avail, 60.0),
-                        Layout::left_to_right(Align::Center),
-                        |ui| render_identity(ui, self.skin_head.as_ref(), self.logo.as_ref(), &mut jump_tab),
-                    );
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        render_cta(ui, &mut self.springs, &mut do_launch, &mut do_engine, &mut do_prepare);
-                    });
-                } else {
-                    let row = SplitRow::new(ui, 62.0, 152.0);
-                    row.left(ui, |ui, _| {
-                        render_identity(ui, self.skin_head.as_ref(), self.logo.as_ref(), &mut jump_tab);
-                    });
-                    row.right(ui, |ui| {
-                        render_cta(ui, &mut self.springs, &mut do_launch, &mut do_engine, &mut do_prepare);
-                    });
-                }
+                    }
+                });
 
                 ui.add_space(12.0);
                 hairline_divider(ui);
                 ui.add_space(10.0);
 
-                // Clean inline quick-config bar (Player Name + Engine + Version)
+                // Clean inline quick-config bar (Player Name + Version + Engine)
                 let inner_w = ui.available_width();
-                let user_w = if inner_w < 540.0 { 112.0 } else { 142.0 };
-                let combo_w = if inner_w < 540.0 { 136.0 } else { 184.0 };
+                let user_w = if inner_w < 540.0 { 112.0 } else { 148.0 };
+                let combo_w = if inner_w < 540.0 { 136.0 } else { 186.0 };
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
-                    ui.label(RichText::new("Player").size(12.2).color(TEXT_SECONDARY));
+                    ui.label(RichText::new("Player").size(12.2).color(theme::active().ink_secondary));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.settings.username)
                             .margin(Margin::symmetric(10, 6))
@@ -1272,7 +1431,7 @@ impl HorizonOfflineApp {
                     );
 
                     ui.add_space(4.0);
-                    ui.label(RichText::new("Version").size(12.2).color(TEXT_SECONDARY));
+                    ui.label(RichText::new("Version").size(12.2).color(theme::active().ink_secondary));
                     let playable = self.playable_versions();
                     let mut picked_ver: Option<String> = None;
                     let ver_combo = egui::ComboBox::from_id_salt("mc_version_combo")
@@ -1300,7 +1459,7 @@ impl HorizonOfflineApp {
                     }
 
                     ui.add_space(4.0);
-                    ui.label(RichText::new("Engine").size(12.2).color(TEXT_SECONDARY));
+                    ui.label(RichText::new("Engine").size(12.2).color(theme::active().ink_secondary));
                     let selected_label = self
                         .current_build()
                         .map(|b| b.label.clone())
@@ -1627,10 +1786,10 @@ impl HorizonOfflineApp {
                 lan_row.left(ui, |ui, left_w| {
                     let dot_col = if lan_fw_ok { GREEN } else { AMBER };
                     status_dot(ui, dot_col);
-                    left_label(ui, 114.0, RichText::new("LAN & Firewall").size(12.5).strong().color(TEXT_PRIMARY));
+                    left_label(ui, 114.0, RichText::new("LAN & Firewall").size(12.5).strong().color(theme::active().ink_primary));
                     if !lan_narrow {
                         let avail = (left_w - 134.0).max(40.0);
-                        left_label(ui, avail, RichText::new(&lan_summary).size(12.0).color(TEXT_SECONDARY));
+                        left_label(ui, avail, RichText::new(&lan_summary).size(12.0).color(theme::active().ink_secondary));
                     }
                 });
                 lan_row.right(ui, |ui| {
@@ -1649,7 +1808,7 @@ impl HorizonOfflineApp {
                 if lan_narrow {
                     ui.horizontal(|ui| {
                         ui.add_space(18.0);
-                        ui.add(egui::Label::new(RichText::new(&lan_summary).size(11.5).color(TEXT_SECONDARY)).wrap());
+                        ui.add(egui::Label::new(RichText::new(&lan_summary).size(11.5).color(theme::active().ink_secondary)).wrap());
                     });
                 }
                 ui.add_space(5.0);
@@ -1673,12 +1832,12 @@ impl HorizonOfflineApp {
                 sync_row.paint_hover(ui, &mut self.springs, "row_srv_hover");
                 sync_row.left(ui, |ui, left_w| {
                     status_dot(ui, dot_col);
-                    left_label(ui, 114.0, RichText::new("Server Mods").size(12.5).strong().color(TEXT_PRIMARY));
+                    left_label(ui, 114.0, RichText::new("Server Mods").size(12.5).strong().color(theme::active().ink_primary));
                     if !srv_narrow {
                         left_label(
                             ui,
                             (left_w - 134.0).max(40.0),
-                            RichText::new(&summary).size(12.0).color(TEXT_SECONDARY),
+                            RichText::new(&summary).size(12.0).color(theme::active().ink_secondary),
                         );
                     }
                 });
@@ -1699,7 +1858,7 @@ impl HorizonOfflineApp {
                 if srv_narrow {
                     ui.horizontal(|ui| {
                         ui.add_space(18.0);
-                        ui.add(egui::Label::new(RichText::new(&summary).size(11.5).color(TEXT_SECONDARY)).wrap());
+                        ui.add(egui::Label::new(RichText::new(&summary).size(11.5).color(theme::active().ink_secondary)).wrap());
                     });
                 }
                 ui.add_space(5.0);
@@ -1850,7 +2009,7 @@ impl HorizonOfflineApp {
                         RichText::new(format!("Minecraft {active_ver}"))
                             .size(21.0)
                             .strong()
-                            .color(TEXT_PRIMARY),
+                            .color(theme::active().ink_primary),
                     );
                     ui.add_space(6.0);
                     if has_active_engine {
@@ -1860,7 +2019,7 @@ impl HorizonOfflineApp {
                     }
                 });
                 ui.add_space(4.0);
-                ui.add(egui::Label::new(RichText::new(&hero_subtitle).size(12.5).color(TEXT_SECONDARY)).wrap());
+                ui.add(egui::Label::new(RichText::new(&hero_subtitle).size(12.5).color(theme::active().ink_secondary)).wrap());
                 ui.add_space(10.0);
                 hero_cta(ui, &mut self.springs, &mut go_play);
             } else {
@@ -1876,7 +2035,7 @@ impl HorizonOfflineApp {
                                     RichText::new(format!("Minecraft {active_ver}"))
                                         .size(22.0)
                                         .strong()
-                                        .color(TEXT_PRIMARY),
+                                        .color(theme::active().ink_primary),
                                 );
                                 ui.add_space(8.0);
                                 if has_active_engine {
@@ -1888,7 +2047,7 @@ impl HorizonOfflineApp {
                             ui.add_space(4.0);
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(&hero_subtitle).size(12.8).color(TEXT_SECONDARY),
+                                    RichText::new(&hero_subtitle).size(12.8).color(theme::active().ink_secondary),
                                 )
                                 .wrap(),
                             );
@@ -1976,7 +2135,7 @@ impl HorizonOfflineApp {
                                     RichText::new(format!("Minecraft {vid}"))
                                         .size(14.5)
                                         .strong()
-                                        .color(TEXT_PRIMARY),
+                                        .color(theme::active().ink_primary),
                                 );
                                 ui.add_space(6.0);
                                 if is_active {
@@ -1990,7 +2149,7 @@ impl HorizonOfflineApp {
                                 ui.add_space(16.0);
                                 ui.add(
                                     egui::Label::new(
-                                        RichText::new(&subtitle).size(12.0).color(TEXT_SECONDARY),
+                                        RichText::new(&subtitle).size(12.0).color(theme::active().ink_secondary),
                                     )
                                     .wrap(),
                                 );
@@ -1999,7 +2158,7 @@ impl HorizonOfflineApp {
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if is_active {
-                            ui.label(RichText::new("Selected").size(12.0).color(GREEN));
+                            ui.label(RichText::new("Selected").size(12.0).color(theme::active().live));
                         } else if can_play {
                             if ios_button(ui, &mut self.springs, ("ver_use", vid), "Switch", ButtonTone::Chip, ROW_CHIP_SIZE, !busy)
                                 .on_hover_text(format!("Switch active version to Minecraft {vid}"))
@@ -2048,7 +2207,7 @@ impl HorizonOfflineApp {
                         RichText::new("Installed engines")
                             .size(11.8)
                             .strong()
-                            .color(TEXT_SECONDARY),
+                            .color(theme::active().ink_secondary),
                     );
                     ui.add_space(4.0);
                     for (idx, b) in self.builds.iter().enumerate() {
@@ -2067,13 +2226,13 @@ impl HorizonOfflineApp {
                             left_label(
                                 ui,
                                 74.0,
-                                RichText::new(format!("MC {b_ver}")).size(12.8).strong().color(TEXT_PRIMARY),
+                                RichText::new(format!("MC {b_ver}")).size(12.8).strong().color(theme::active().ink_primary),
                             );
                             if !narrow {
                                 left_label(
                                     ui,
                                     (left_w - 100.0).max(40.0),
-                                    RichText::new(&b.label).size(12.0).color(TEXT_SECONDARY),
+                                    RichText::new(&b.label).size(12.0).color(theme::active().ink_secondary),
                                 );
                             }
                         });
@@ -2109,18 +2268,18 @@ impl HorizonOfflineApp {
                         RichText::new("Engine sources & nightlies")
                             .size(11.8)
                             .strong()
-                            .color(TEXT_SECONDARY),
+                            .color(theme::active().ink_secondary),
                     );
                     if online_engines.is_none() {
                         ui.add_space(6.0);
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
                         paint_spinner(ui, r.center(), 5.0, ACCENT);
-                        ui.label(RichText::new("Checking GitHub…").size(11.0).color(TEXT_TERTIARY));
+                        ui.label(RichText::new("Checking GitHub…").size(11.0).color(theme::active().ink_tertiary));
                     } else if let Some(err) = &online_err
                         && catalog.is_empty()
                     {
                         ui.add_space(6.0);
-                        ui.label(RichText::new(format!("Offline ({err})")).size(11.0).color(TEXT_TERTIARY));
+                        ui.label(RichText::new(format!("Offline ({err})")).size(11.0).color(theme::active().ink_tertiary));
                     }
                 });
                 ui.add_space(4.0);
@@ -2150,7 +2309,7 @@ impl HorizonOfflineApp {
                         left_label(
                             ui,
                             (left_w - 22.0).max(80.0),
-                            RichText::new(label).size(12.0).color(TEXT_PRIMARY),
+                            RichText::new(label).size(12.0).color(theme::active().ink_primary),
                         );
                     });
                     row.right(ui, |ui| {
@@ -2174,7 +2333,7 @@ impl HorizonOfflineApp {
                 // Custom URL & Import .zip
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
-                    ui.label(RichText::new("Custom URL").size(12.0).color(TEXT_SECONDARY));
+                    ui.label(RichText::new("Custom URL").size(12.0).color(theme::active().ink_secondary));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.settings.engine_url)
                             .margin(Margin::symmetric(10, 6))
@@ -2197,13 +2356,13 @@ impl HorizonOfflineApp {
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(10.0, 6.0);
-                    ui.label(RichText::new("Mojang sync options").size(12.0).color(TEXT_SECONDARY));
+                    ui.label(RichText::new("Mojang sync options").size(12.0).color(theme::active().ink_secondary));
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Server").size(12.0).color(TEXT_SECONDARY));
+                        ui.label(RichText::new("Server").size(12.0).color(theme::active().ink_secondary));
                         ios_toggle(ui, &mut self.springs, "ver_inc_srv", &mut self.settings.include_server);
                     });
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Assets").size(12.0).color(TEXT_SECONDARY));
+                        ui.label(RichText::new("Assets").size(12.0).color(theme::active().ink_secondary));
                         ios_toggle(ui, &mut self.springs, "ver_inc_assets", &mut self.settings.include_assets);
                     });
                 });
@@ -2336,14 +2495,14 @@ impl HorizonOfflineApp {
         if let Some((msg, is_err)) = &self.skin_notice {
             let accent = if *is_err { RED } else { GREEN };
             egui::Frame::new()
-                .fill(blend_over(CANVAS, accent, 0.12))
-                .stroke(Stroke::new(1.0_f32, blend_over(CANVAS, accent, 0.35)))
+                .fill(with_alpha(accent, 30))
+                .stroke(Stroke::new(1.0_f32, with_alpha(accent, 96)))
                 .corner_radius(CornerRadius::same(8))
                 .inner_margin(Margin::symmetric(12, 7))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         status_dot(ui, accent);
-                        ui.add(egui::Label::new(RichText::new(msg).size(12.0).color(TEXT_PRIMARY)).wrap());
+                        ui.add(egui::Label::new(RichText::new(msg).size(12.0).color(theme::active().ink_primary)).wrap());
                     });
                 });
             ui.add_space(10.0);
@@ -2372,7 +2531,7 @@ impl HorizonOfflineApp {
                     ui.add_space(4.0);
                     if let Some(tex) = preview {
                         egui::Frame::new()
-                            .fill(Color32::from_rgb(13, 20, 35))
+                            .fill(theme::active().input_bg)
                             .stroke(Stroke::new(1.0_f32, HAIRLINE))
                             .corner_radius(CornerRadius::same(10))
                             .inner_margin(Margin::symmetric(14, 12))
@@ -2380,17 +2539,17 @@ impl HorizonOfflineApp {
                                 ui.image((tex.id(), Vec2::new(172.0, 152.0)));
                             });
                         ui.add_space(4.0);
-                        ui.label(RichText::new("Front  ·  Back").size(10.5).color(TEXT_TERTIARY));
+                        ui.label(RichText::new("Front  ·  Back").size(10.5).color(theme::active().ink_tertiary));
                     } else {
                         egui::Frame::new()
-                            .fill(Color32::from_rgb(13, 20, 35))
+                            .fill(theme::active().input_bg)
                             .stroke(Stroke::new(1.0_f32, HAIRLINE))
                             .corner_radius(CornerRadius::same(10))
                             .inner_margin(Margin::symmetric(24, 54))
                             .show(ui, |ui| {
-                                ui.label(RichText::new("Default Skin").size(13.0).strong().color(TEXT_SECONDARY));
+                                ui.label(RichText::new("Default Skin").size(13.0).strong().color(theme::active().ink_secondary));
                                 ui.add_space(4.0);
-                                ui.label(RichText::new("Upload a 64×64 PNG").size(11.5).color(TEXT_TERTIARY));
+                                ui.label(RichText::new("Upload a 64×64 PNG").size(11.5).color(theme::active().ink_tertiary));
                             });
                     }
 
@@ -2404,7 +2563,7 @@ impl HorizonOfflineApp {
                             .unwrap_or("Custom skin")
                             .to_owned()
                     };
-                    ui.add(egui::Label::new(RichText::new(active_name).size(13.0).strong().color(TEXT_PRIMARY)).truncate());
+                    ui.add(egui::Label::new(RichText::new(active_name).size(13.0).strong().color(theme::active().ink_primary)).truncate());
                     ui.add_space(8.0);
 
                     ios_segmented(
@@ -2450,7 +2609,7 @@ impl HorizonOfflineApp {
                         RichText::new(format!("SAVED SKINS ({})", skins.len()))
                             .size(10.5)
                             .strong()
-                            .color(TEXT_TERTIARY),
+                            .color(theme::active().ink_tertiary),
                     );
                 });
                 hdr.right(ui, |ui| {
@@ -2472,13 +2631,13 @@ impl HorizonOfflineApp {
                 if skins.is_empty() {
                     ui.add_space(28.0);
                     ui.vertical_centered(|ui| {
-                        ui.label(RichText::new("No custom skins yet").size(13.5).strong().color(TEXT_PRIMARY));
+                        ui.label(RichText::new("No custom skins yet").size(13.5).strong().color(theme::active().ink_primary));
                         ui.add_space(4.0);
                         ui.add(
                             egui::Label::new(
                                 RichText::new("Click 'Upload PNG' to import a 64×64 or 64×32 Minecraft skin.")
                                     .size(12.0)
-                                    .color(TEXT_SECONDARY),
+                                    .color(theme::active().ink_secondary),
                             )
                             .wrap(),
                         );
@@ -2503,7 +2662,7 @@ impl HorizonOfflineApp {
                                         left_label(
                                             ui,
                                             (left_w - 18.0).max(50.0),
-                                            RichText::new(&s.name).size(12.5).strong().color(TEXT_PRIMARY),
+                                            RichText::new(&s.name).size(12.5).strong().color(theme::active().ink_primary),
                                         );
                                     });
                                     row.right(ui, |ui| {
@@ -2640,22 +2799,62 @@ impl HorizonOfflineApp {
         let game_dir = PathBuf::from(&self.settings.game_dir);
         let mut do_add = false;
 
-        let (cta_lbl, sub) = match self.pack_subtab {
+        let active_shader_count = self.shaders.iter().filter(|s| s.enabled).count();
+        let active_rp_count = self.resource_packs.iter().filter(|r| r.enabled).count();
+        let active_dp_count = self.data_packs.iter().filter(|d| d.enabled).count();
+
+        let (cta_lbl, sub, cta_enabled) = match self.pack_subtab {
             PackSubTab::Shaders => (
                 "+ Add Shader",
-                "Install & toggle Horizon (.hshader) or classic (.zip) shader packs in shaderpacks/.",
+                "Install & switch Horizon (.hshader) or classic (.zip) shader packs.",
+                true,
             ),
             PackSubTab::ResourcePacks => (
                 "+ Add Pack",
-                "Install & toggle Minecraft resource packs (.zip / folders) in resourcepacks/.",
+                "Manage Minecraft resource packs and load order priority in options.txt.",
+                true,
+            ),
+            PackSubTab::DataPacks => (
+                "+ Add Data Pack",
+                "Install & toggle per-world Minecraft data packs in saves/<world>/datapacks/.",
+                !self.selected_world.is_empty(),
             ),
         };
-        page_header(ui, "Shaders & packs", sub, CTA_PILL_SIZE.x + 8.0, |ui| {
-            if ios_button(ui, &mut self.springs, "packs_add", cta_lbl, ButtonTone::PrimaryPill, CTA_PILL_SIZE, true).clicked() {
+        page_header(ui, "Packs & shaders", sub, CTA_PILL_SIZE.x + 126.0, |ui| {
+            if ios_button(
+                ui,
+                &mut self.springs,
+                "packs_add",
+                cta_lbl,
+                ButtonTone::PrimaryPill,
+                Vec2::new(CTA_PILL_SIZE.x + 12.0, CTA_PILL_SIZE.y),
+                cta_enabled,
+            )
+            .clicked()
+            {
                 do_add = true;
             }
+            if ios_button(
+                ui,
+                &mut self.springs,
+                "packs_browse_online",
+                "Browse Online",
+                ButtonTone::Chip,
+                Vec2::new(102.0, 26.0),
+                true,
+            )
+            .clicked()
+            {
+                self.catalog_kind = match self.pack_subtab {
+                    PackSubTab::Shaders => CatalogKindFilter::Shaders,
+                    PackSubTab::ResourcePacks => CatalogKindFilter::ResourcePacks,
+                    PackSubTab::DataPacks => CatalogKindFilter::DataPacks,
+                };
+                self.mods_subtab = ModsSubTab::Browse;
+                self.switch_tab(Tab::Mods);
+            }
         });
-        ui.add_space(12.0);
+        ui.add_space(10.0);
 
         if do_add {
             match self.pack_subtab {
@@ -2665,17 +2864,22 @@ impl HorizonOfflineApp {
                     if let Some(start) = closest_existing_dir(&game_dir.join("shaderpacks")) {
                         dialog = dialog.set_directory(start);
                     }
-                    if let Some(src) = dialog.pick_file() {
-                        match import_shader_pack(&game_dir, &src) {
-                            Ok(dst) => {
-                                Self::set_status(
-                                    &self.shared,
-                                    format!("Added shader {}", dst.file_name().unwrap_or_default().to_string_lossy()),
-                                    None,
-                                );
-                                self.refresh_packs();
+                    if let Some(files) = dialog.pick_files() {
+                        let mut added = 0usize;
+                        for src in files {
+                            if import_shader_pack(&game_dir, &src).is_ok() {
+                                added += 1;
                             }
-                            Err(err) => Self::set_status(&self.shared, err, None),
+                        }
+                        if added > 0 {
+                            let msg = if added == 1 {
+                                "Added 1 shader pack".to_owned()
+                            } else {
+                                format!("Added {added} shader packs")
+                            };
+                            self.notify(msg.clone(), GREEN);
+                            Self::set_status(&self.shared, msg, None);
+                            self.refresh_packs();
                         }
                     }
                 }
@@ -2684,26 +2888,73 @@ impl HorizonOfflineApp {
                     if let Some(start) = closest_existing_dir(&game_dir.join("resourcepacks")) {
                         dialog = dialog.set_directory(start);
                     }
-                    if let Some(src) = dialog.pick_file() {
-                        match import_resource_pack(&game_dir, &src) {
-                            Ok(dst) => {
-                                Self::set_status(
-                                    &self.shared,
-                                    format!("Added pack {}", dst.file_name().unwrap_or_default().to_string_lossy()),
-                                    None,
-                                );
+                    if let Some(files) = dialog.pick_files() {
+                        let mut added = 0usize;
+                        for src in files {
+                            if import_resource_pack(&game_dir, &src).is_ok() {
+                                added += 1;
+                            }
+                        }
+                        if added > 0 {
+                            let msg = if added == 1 {
+                                "Added 1 resource pack".to_owned()
+                            } else {
+                                format!("Added {added} resource packs")
+                            };
+                            self.notify(msg.clone(), GREEN);
+                            Self::set_status(&self.shared, msg, None);
+                            self.refresh_packs();
+                        }
+                    }
+                }
+                PackSubTab::DataPacks => {
+                    if let Some(world) = self.worlds.iter().find(|w| w.folder == self.selected_world).cloned() {
+                        let mut dialog = rfd::FileDialog::new().add_filter("Data Pack", &["zip"]);
+                        if let Some(start) = closest_existing_dir(&world.path.join("datapacks")) {
+                            dialog = dialog.set_directory(start);
+                        }
+                        if let Some(files) = dialog.pick_files() {
+                            let mut added = 0usize;
+                            for src in files {
+                                if import_data_pack(&world.path, &src).is_ok() {
+                                    added += 1;
+                                }
+                            }
+                            if added > 0 {
+                                let msg = if added == 1 {
+                                    format!("Added 1 data pack to {}", world.folder)
+                                } else {
+                                    format!("Added {added} data packs to {}", world.folder)
+                                };
+                                self.notify(msg.clone(), GREEN);
+                                Self::set_status(&self.shared, msg, None);
                                 self.refresh_packs();
                             }
-                            Err(err) => Self::set_status(&self.shared, err, None),
                         }
                     }
                 }
             }
         }
 
-        // Toolbar card: Segmented switcher + Open + Refresh (responsive on narrow widths)
-        full_surface_card(ui, |ui| {
-            let stacked = ui.available_width() < 420.0;
+        // Toolbar card: 3-way Segmented switcher + Open + Refresh + Search & Filter
+        let open_dir = match self.pack_subtab {
+            PackSubTab::Shaders => game_dir.join("shaderpacks"),
+            PackSubTab::ResourcePacks => game_dir.join("resourcepacks"),
+            PackSubTab::DataPacks => self
+                .worlds
+                .iter()
+                .find(|w| w.folder == self.selected_world)
+                .map(|w| w.path.join("datapacks"))
+                .unwrap_or_else(|| game_dir.join("saves")),
+        };
+
+        full_grouped_card(ui, |ui| {
+            ui.add_space(4.0);
+            let shaders_lbl = format!("Shaders ({}/{})", active_shader_count, self.shaders.len());
+            let rp_lbl = format!("Resource Packs ({}/{})", active_rp_count, self.resource_packs.len());
+            let dp_lbl = format!("Data Packs ({}/{})", active_dp_count, self.data_packs.len());
+
+            let stacked = ui.available_width() < 640.0;
             if stacked {
                 ios_segmented(
                     ui,
@@ -2711,24 +2962,22 @@ impl HorizonOfflineApp {
                     "packs_sub_seg",
                     &mut self.pack_subtab,
                     &[
-                        (PackSubTab::Shaders, "Shaders"),
-                        (PackSubTab::ResourcePacks, "Resource Packs"),
+                        (PackSubTab::Shaders, &shaders_lbl),
+                        (PackSubTab::ResourcePacks, &rp_lbl),
+                        (PackSubTab::DataPacks, &dp_lbl),
                     ],
-                    110.0,
+                    118.0,
                 );
-                ui.add_space(8.0);
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ios_button(ui, &mut self.springs, "packs_open", "Open", ButtonTone::ChipSoft, ROW_CHIP_SIZE, true).clicked() {
-                        let sub = match self.pack_subtab {
-                            PackSubTab::Shaders => "shaderpacks",
-                            PackSubTab::ResourcePacks => "resourcepacks",
-                        };
-                        if let Err(err) = open_folder_in_explorer(&game_dir.join(sub)) {
+                    if ios_button(ui, &mut self.springs, "packs_open", "Open Folder", ButtonTone::ChipSoft, Vec2::new(96.0, 28.0), true).clicked() {
+                        let _ = std::fs::create_dir_all(&open_dir);
+                        if let Err(err) = open_folder_in_explorer(&open_dir) {
                             Self::set_status(&self.shared, err, None);
                         }
                     }
                     if icon_refresh_button(ui, &mut self.springs, "packs_ref", true)
-                        .on_hover_text("Rescan packs")
+                        .on_hover_text("Rescan packs & worlds")
                         .clicked()
                     {
                         self.refresh_packs();
@@ -2736,7 +2985,7 @@ impl HorizonOfflineApp {
                     }
                 });
             } else {
-                let row = SplitRow::new(ui, 28.0, ROW_CHIP_SIZE.x + 42.0);
+                let row = SplitRow::new(ui, 32.0, 136.0);
                 row.left(ui, |ui, _| {
                     ios_segmented(
                         ui,
@@ -2744,55 +2993,140 @@ impl HorizonOfflineApp {
                         "packs_sub_seg",
                         &mut self.pack_subtab,
                         &[
-                            (PackSubTab::Shaders, "Shaders"),
-                            (PackSubTab::ResourcePacks, "Resource Packs"),
+                            (PackSubTab::Shaders, &shaders_lbl),
+                            (PackSubTab::ResourcePacks, &rp_lbl),
+                            (PackSubTab::DataPacks, &dp_lbl),
                         ],
-                        112.0,
+                        136.0,
                     );
                 });
                 row.right(ui, |ui| {
                     if icon_refresh_button(ui, &mut self.springs, "packs_ref", true)
-                        .on_hover_text("Rescan packs")
+                        .on_hover_text("Rescan packs & worlds")
                         .clicked()
                     {
                         self.refresh_packs();
                         self.notify("Rescanned packs", ACCENT);
                     }
-                    if ios_button(ui, &mut self.springs, "packs_open", "Open", ButtonTone::ChipSoft, ROW_CHIP_SIZE, true).clicked() {
-                        let sub = match self.pack_subtab {
-                            PackSubTab::Shaders => "shaderpacks",
-                            PackSubTab::ResourcePacks => "resourcepacks",
-                        };
-                        if let Err(err) = open_folder_in_explorer(&game_dir.join(sub)) {
+                    if ios_button(ui, &mut self.springs, "packs_open", "Open Folder", ButtonTone::ChipSoft, Vec2::new(96.0, 28.0), true).clicked() {
+                        let _ = std::fs::create_dir_all(&open_dir);
+                        if let Err(err) = open_folder_in_explorer(&open_dir) {
                             Self::set_status(&self.shared, err, None);
                         }
                     }
                 });
             }
+            ui.add_space(6.0);
+            hairline_divider(ui);
+            ui.add_space(6.0);
+
+            // Search + Status filter row
+            let filter_row = SplitRow::new(ui, 32.0, 210.0);
+            filter_row.left(ui, |ui, left_w| {
+                let hint = match self.pack_subtab {
+                    PackSubTab::Shaders => "Search shaders...",
+                    PackSubTab::ResourcePacks => "Search resource packs or descriptions...",
+                    PackSubTab::DataPacks => "Search data packs or descriptions...",
+                };
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.packs_search)
+                        .margin(Margin::symmetric(10, 5))
+                        .desired_width((left_w - 8.0).max(110.0))
+                        .hint_text(hint),
+                );
+            });
+            filter_row.right(ui, |ui| {
+                ios_segmented(
+                    ui,
+                    &mut self.springs,
+                    "packs_filter_seg",
+                    &mut self.packs_filter,
+                    &[
+                        (FilterMode::All, "All"),
+                        (FilterMode::Enabled, "Active"),
+                        (FilterMode::Disabled, "Off"),
+                    ],
+                    60.0,
+                );
+            });
+            ui.add_space(4.0);
         });
         ui.add_space(10.0);
+
+        let query = self.packs_search.trim().to_ascii_lowercase();
+        let filter = self.packs_filter;
 
         match self.pack_subtab {
             PackSubTab::Shaders => {
                 let mut picked_change: Option<Option<String>> = None;
                 let mut delete_path: Option<PathBuf> = None;
 
+                // Active shader status banner
+                let active_shader = self.shaders.iter().find(|s| s.enabled).map(|s| s.file.clone());
+                full_surface_card(ui, |ui| {
+                    let row = SplitRow::new(ui, 30.0, 96.0);
+                    row.left(ui, |ui, left_w| {
+                        status_dot(ui, if active_shader.is_some() { GREEN } else { TEXT_TERTIARY });
+                        let txt = match &active_shader {
+                            Some(name) => format!("Active shader: {name}"),
+                            None => "Shaders off (vanilla rendering)".to_owned(),
+                        };
+                        left_label(
+                            ui,
+                            (left_w - 18.0).max(80.0),
+                            RichText::new(txt).size(12.2).strong().color(theme::active().ink_primary),
+                        );
+                    });
+                    row.right(ui, |ui| {
+                        if active_shader.is_some()
+                            && ios_button(ui, &mut self.springs, "sh_disable_all", "Disable", ButtonTone::ChipSoft, ROW_CHIP_SIZE, true).clicked()
+                        {
+                            picked_change = Some(None);
+                        }
+                    });
+                });
+                ui.add_space(8.0);
+
+                let filtered: Vec<&ShaderPackInfo> = self
+                    .shaders
+                    .iter()
+                    .filter(|sp| {
+                        let ok_filter = match filter {
+                            FilterMode::All => true,
+                            FilterMode::Enabled => sp.enabled,
+                            FilterMode::Disabled => !sp.enabled,
+                        };
+                        let ok_q = query.is_empty()
+                            || sp.file.to_ascii_lowercase().contains(&query)
+                            || sp.kind.to_ascii_lowercase().contains(&query);
+                        ok_filter && ok_q
+                    })
+                    .collect();
+
                 if self.shaders.is_empty() {
                     full_surface_card(ui, |ui| {
-                        ui.add_space(32.0);
+                        ui.add_space(28.0);
                         ui.vertical_centered(|ui| {
-                            ui.label(RichText::new("No shader packs found").size(14.0).strong().color(TEXT_PRIMARY));
+                            ui.label(RichText::new("No shader packs found").size(14.0).strong().color(theme::active().ink_primary));
                             ui.add_space(4.0);
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new("Click '+ Add Shader' or drop .zip / .hshader packs into shaderpacks/.")
+                                    RichText::new("Click '+ Add Shader' or drag & drop .zip / .hshader packs here.")
                                         .size(12.0)
-                                        .color(TEXT_SECONDARY),
+                                        .color(theme::active().ink_secondary),
                                 )
                                 .wrap(),
                             );
                         });
-                        ui.add_space(32.0);
+                        ui.add_space(28.0);
+                    });
+                } else if filtered.is_empty() {
+                    full_surface_card(ui, |ui| {
+                        ui.add_space(22.0);
+                        ui.vertical_centered(|ui| {
+                            ui.label(RichText::new("No shaders match your filter").size(13.0).color(theme::active().ink_secondary));
+                        });
+                        ui.add_space(22.0);
                     });
                 } else {
                     full_grouped_card(ui, |ui| {
@@ -2800,13 +3134,13 @@ impl HorizonOfflineApp {
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
                                 scroll_content(ui, |ui| {
-                                    for (idx, sp) in self.shaders.iter().enumerate() {
+                                    for (idx, sp) in filtered.iter().enumerate() {
                                         if idx > 0 {
                                             hairline_divider(ui);
                                         }
                                         ui.add_space(6.0);
                                         let right_w = ROW_CHIP_SIZE.x + 96.0;
-                                        let row = SplitRow::new(ui, 28.0, right_w);
+                                        let row = SplitRow::new(ui, 30.0, right_w);
                                         row.paint_hover(ui, &mut self.springs, ("sh_row", &sp.file));
                                         row.left(ui, |ui, left_w| {
                                             let mut on = sp.enabled;
@@ -2820,14 +3154,14 @@ impl HorizonOfflineApp {
                                             left_label(
                                                 ui,
                                                 name_w,
-                                                RichText::new(&sp.file).size(12.5).strong().color(TEXT_PRIMARY),
+                                                RichText::new(&sp.file).size(12.5).strong().color(theme::active().ink_primary),
                                             );
                                             if show_sz {
-                                                ui.label(RichText::new(sz).size(11.0).color(TEXT_TERTIARY));
+                                                ui.label(RichText::new(sz).size(11.0).color(theme::active().ink_tertiary));
                                             }
                                         });
                                         row.right(ui, |ui| {
-                                            if ios_button(ui, &mut self.springs, ("sh_del", idx), "Delete", ButtonTone::ChipSoft, ROW_CHIP_SIZE, true).clicked() {
+                                            if ios_button(ui, &mut self.springs, ("sh_del", &sp.file), "Delete", ButtonTone::ChipSoft, ROW_CHIP_SIZE, true).clicked() {
                                                 delete_path = Some(sp.path.clone());
                                             }
                                             let col = if sp.kind == "horizon" { ACCENT } else { GREEN };
@@ -2855,29 +3189,56 @@ impl HorizonOfflineApp {
                 }
                 if let Some(p) = delete_path {
                     let _ = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+                    self.notify("Deleted shader pack", TEXT_SECONDARY);
                     self.refresh_packs();
                 }
             }
             PackSubTab::ResourcePacks => {
                 let mut toggle_rp: Option<(String, bool)> = None;
+                let mut move_rp: Option<(String, bool)> = None;
                 let mut delete_path: Option<PathBuf> = None;
+
+                let enabled_total = self.resource_packs.iter().filter(|r| r.enabled).count();
+                let filtered: Vec<&ResourcePackInfo> = self
+                    .resource_packs
+                    .iter()
+                    .filter(|rp| {
+                        let ok_filter = match filter {
+                            FilterMode::All => true,
+                            FilterMode::Enabled => rp.enabled,
+                            FilterMode::Disabled => !rp.enabled,
+                        };
+                        let ok_q = query.is_empty()
+                            || rp.file.to_ascii_lowercase().contains(&query)
+                            || rp.description.to_ascii_lowercase().contains(&query);
+                        ok_filter && ok_q
+                    })
+                    .collect();
 
                 if self.resource_packs.is_empty() {
                     full_surface_card(ui, |ui| {
-                        ui.add_space(32.0);
+                        ui.add_space(28.0);
                         ui.vertical_centered(|ui| {
-                            ui.label(RichText::new("No resource packs found").size(14.0).strong().color(TEXT_PRIMARY));
+                            ui.label(RichText::new("No resource packs found").size(14.0).strong().color(theme::active().ink_primary));
                             ui.add_space(4.0);
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new("Click '+ Add Pack' or drop .zip packs into resourcepacks/.")
+                                    RichText::new("Click '+ Add Pack' or drag & drop .zip packs into resourcepacks/.")
                                         .size(12.0)
-                                        .color(TEXT_SECONDARY),
+                                        .color(theme::active().ink_secondary),
                                 )
                                 .wrap(),
                             );
                         });
-                        ui.add_space(32.0);
+                        ui.add_space(28.0);
+                    });
+                } else if filtered.is_empty() {
+                    full_surface_card(ui, |ui| {
+                        ui.add_space(22.0);
+                        ui.vertical_centered(|ui| {
+                            ui.label(RichText::new("No resource packs match your filter").size(13.0).color(theme::active().ink_secondary));
+                        });
+                        ui.add_space(22.0);
                     });
                 } else {
                     full_grouped_card(ui, |ui| {
@@ -2885,37 +3246,89 @@ impl HorizonOfflineApp {
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
                                 scroll_content(ui, |ui| {
-                                    for (idx, rp) in self.resource_packs.iter().enumerate() {
+                                    for (idx, rp) in filtered.iter().enumerate() {
                                         if idx > 0 {
                                             hairline_divider(ui);
                                         }
                                         ui.add_space(6.0);
-                                        let right_w = ROW_CHIP_SIZE.x + 88.0;
-                                        let row = SplitRow::new(ui, 28.0, right_w);
+                                        let right_w = if rp.enabled {
+                                            ROW_CHIP_SIZE.x + 152.0
+                                        } else {
+                                            ROW_CHIP_SIZE.x + 88.0
+                                        };
+                                        let row = SplitRow::new(ui, 46.0, right_w);
                                         row.paint_hover(ui, &mut self.springs, ("rp_row", &rp.file));
-                                        row.left(ui, |ui, left_w| {
+                                        row.left(ui, |ui, _| {
                                             let mut on = rp.enabled;
                                             if ios_toggle(ui, &mut self.springs, ("rp_sw", &rp.file), &mut on) {
                                                 toggle_rp = Some((rp.file.clone(), on));
                                             }
-                                            ui.add_space(6.0);
-                                            let sz = format_size_short(rp.size_bytes);
-                                            let show_sz = left_w > 220.0;
-                                            let name_w = if show_sz { (left_w - 118.0).max(70.0) } else { (left_w - 56.0).max(60.0) };
-                                            left_label(
-                                                ui,
-                                                name_w,
-                                                RichText::new(&rp.file).size(12.5).strong().color(TEXT_PRIMARY),
-                                            );
-                                            if show_sz {
-                                                ui.label(RichText::new(sz).size(11.0).color(TEXT_TERTIARY));
-                                            }
+                                            ui.add_space(8.0);
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing.y = 2.0;
+                                                ui.horizontal(|ui| {
+                                                    if let Some(prio) = rp.priority {
+                                                        ui.label(
+                                                            RichText::new(format!("#{}", prio + 1))
+                                                                .size(11.0)
+                                                                .strong()
+                                                                .color(theme::active().accent_soft),
+                                                        );
+                                                    }
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(&rp.file)
+                                                                .size(12.5)
+                                                                .strong()
+                                                                .color(theme::active().ink_primary),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(format_size_short(rp.size_bytes))
+                                                            .size(10.8)
+                                                            .color(theme::active().ink_tertiary),
+                                                    );
+                                                });
+                                                let subtitle = if !rp.has_mcmeta {
+                                                    "Missing pack.mcmeta (may not be a Minecraft resource pack)".to_owned()
+                                                } else if !rp.description.is_empty() {
+                                                    rp.description.clone()
+                                                } else {
+                                                    "Minecraft resource pack".to_owned()
+                                                };
+                                                let sub_col = if rp.has_mcmeta { TEXT_SECONDARY } else { AMBER };
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(subtitle).size(11.0).color(sub_col),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                            });
                                         });
                                         row.right(ui, |ui| {
-                                            if ios_button(ui, &mut self.springs, ("rp_del", idx), "Delete", ButtonTone::ChipSoft, ROW_CHIP_SIZE, true).clicked() {
+                                            if ios_button(ui, &mut self.springs, ("rp_del", &rp.file), "Delete", ButtonTone::ChipSoft, ROW_CHIP_SIZE, true).clicked() {
                                                 delete_path = Some(rp.path.clone());
                                             }
-                                            pill_badge(ui, &rp.kind.to_ascii_uppercase(), ACCENT);
+                                            if rp.enabled {
+                                                let prio = rp.priority.unwrap_or(0);
+                                                let can_down = prio + 1 < enabled_total;
+                                                let can_up = prio > 0;
+                                                if ios_button(ui, &mut self.springs, ("rp_dn", &rp.file), "v", ButtonTone::ChipSoft, Vec2::new(26.0, 26.0), can_down)
+                                                    .on_hover_text("Lower priority")
+                                                    .clicked()
+                                                {
+                                                    move_rp = Some((rp.file.clone(), false));
+                                                }
+                                                if ios_button(ui, &mut self.springs, ("rp_up", &rp.file), "^", ButtonTone::ChipSoft, Vec2::new(26.0, 26.0), can_up)
+                                                    .on_hover_text("Raise priority")
+                                                    .clicked()
+                                                {
+                                                    move_rp = Some((rp.file.clone(), true));
+                                                }
+                                            }
+                                            let badge_col = if rp.has_mcmeta { ACCENT } else { AMBER };
+                                            pill_badge(ui, &rp.kind.to_ascii_uppercase(), badge_col);
                                         });
                                         ui.add_space(6.0);
                                     }
@@ -2936,9 +3349,214 @@ impl HorizonOfflineApp {
                         self.refresh_packs();
                     }
                 }
+                if let Some((file, up)) = move_rp {
+                    if let Err(err) = move_resource_pack(&game_dir, &file, up) {
+                        Self::set_status(&self.shared, err, None);
+                    } else {
+                        self.refresh_packs();
+                    }
+                }
                 if let Some(p) = delete_path {
                     let _ = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+                    self.notify("Deleted resource pack", TEXT_SECONDARY);
                     self.refresh_packs();
+                }
+            }
+            PackSubTab::DataPacks => {
+                // World selector card
+                let mut world_changed = false;
+                full_surface_card(ui, |ui| {
+                    if self.worlds.is_empty() {
+                        ui.horizontal(|ui| {
+                            status_dot(ui, AMBER);
+                            ui.label(
+                                RichText::new("No worlds found in saves/. Launch Horizon and create a world first.")
+                                    .size(12.2)
+                                    .color(theme::active().ink_secondary),
+                            );
+                        });
+                    } else {
+                        let row = SplitRow::new(ui, 28.0, 120.0);
+                        row.left(ui, |ui, _| {
+                            ui.label(RichText::new("World:").size(12.5).strong().color(theme::active().ink_primary));
+                            ui.add_space(6.0);
+                            egui::ComboBox::from_id_salt("datapacks_world_select")
+                                .width(240.0)
+                                .selected_text(if self.selected_world.is_empty() {
+                                    "Select a world".to_owned()
+                                } else {
+                                    self.selected_world.clone()
+                                })
+                                .show_ui(ui, |ui| {
+                                    for w in &self.worlds {
+                                        let label = format!("{} ({})", w.folder, w.datapack_count);
+                                        if ui
+                                            .selectable_label(self.selected_world == w.folder, label)
+                                            .clicked()
+                                        {
+                                            self.selected_world = w.folder.clone();
+                                            world_changed = true;
+                                        }
+                                    }
+                                });
+                        });
+                        row.right(ui, |ui| {
+                            let cnt = format!("{} pack(s)", self.data_packs.len());
+                            pill_badge(ui, &cnt, ACCENT);
+                        });
+                    }
+                });
+                if world_changed {
+                    self.refresh_data_packs();
+                }
+                ui.add_space(8.0);
+
+                if !self.worlds.is_empty() {
+                    let mut toggle_dp: Option<(DataPackInfo, bool)> = None;
+                    let mut delete_dp: Option<DataPackInfo> = None;
+
+                    let filtered: Vec<&DataPackInfo> = self
+                        .data_packs
+                        .iter()
+                        .filter(|dp| {
+                            let ok_filter = match filter {
+                                FilterMode::All => true,
+                                FilterMode::Enabled => dp.enabled,
+                                FilterMode::Disabled => !dp.enabled,
+                            };
+                            let ok_q = query.is_empty()
+                                || dp.display_name.to_ascii_lowercase().contains(&query)
+                                || dp.description.to_ascii_lowercase().contains(&query);
+                            ok_filter && ok_q
+                        })
+                        .collect();
+
+                    if self.data_packs.is_empty() {
+                        full_surface_card(ui, |ui| {
+                            ui.add_space(28.0);
+                            ui.vertical_centered(|ui| {
+                                ui.label(
+                                    RichText::new(format!("No data packs in '{}'", self.selected_world))
+                                        .size(14.0)
+                                        .strong()
+                                        .color(theme::active().ink_primary),
+                                );
+                                ui.add_space(4.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new("Click '+ Add Data Pack' or drag & drop .zip data packs here.")
+                                            .size(12.0)
+                                            .color(theme::active().ink_secondary),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                            ui.add_space(28.0);
+                        });
+                    } else if filtered.is_empty() {
+                        full_surface_card(ui, |ui| {
+                            ui.add_space(22.0);
+                            ui.vertical_centered(|ui| {
+                                ui.label(RichText::new("No data packs match your filter").size(13.0).color(theme::active().ink_secondary));
+                            });
+                            ui.add_space(22.0);
+                        });
+                    } else {
+                        full_grouped_card(ui, |ui| {
+                            egui::ScrollArea::vertical()
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    scroll_content(ui, |ui| {
+                                        for (idx, dp) in filtered.iter().enumerate() {
+                                            if idx > 0 {
+                                                hairline_divider(ui);
+                                            }
+                                            ui.add_space(6.0);
+                                            let right_w = ROW_CHIP_SIZE.x + 92.0;
+                                            let row = SplitRow::new(ui, 46.0, right_w);
+                                            row.paint_hover(ui, &mut self.springs, ("dp_row", &dp.file));
+                                            row.left(ui, |ui, _| {
+                                                let mut on = dp.enabled;
+                                                if ios_toggle(ui, &mut self.springs, ("dp_sw", &dp.file), &mut on) {
+                                                    toggle_dp = Some(((*dp).clone(), on));
+                                                }
+                                                ui.add_space(8.0);
+                                                ui.vertical(|ui| {
+                                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                                    ui.horizontal(|ui| {
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(&dp.display_name)
+                                                                    .size(12.5)
+                                                                    .strong()
+                                                                    .color(theme::active().ink_primary),
+                                                            )
+                                                            .truncate(),
+                                                        );
+                                                        ui.label(
+                                                            RichText::new(format_size_short(dp.size_bytes))
+                                                                .size(10.8)
+                                                                .color(theme::active().ink_tertiary),
+                                                        );
+                                                    });
+                                                    let subtitle = if !dp.has_mcmeta {
+                                                        "Missing pack.mcmeta".to_owned()
+                                                    } else if !dp.description.is_empty() {
+                                                        dp.description.clone()
+                                                    } else {
+                                                        "World data pack".to_owned()
+                                                    };
+                                                    let sub_col = if dp.has_mcmeta { TEXT_SECONDARY } else { AMBER };
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(subtitle).size(11.0).color(sub_col),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                });
+                                            });
+                                            row.right(ui, |ui| {
+                                                if ios_button(ui, &mut self.springs, ("dp_del", &dp.file), "Delete", ButtonTone::ChipSoft, ROW_CHIP_SIZE, true).clicked() {
+                                                    delete_dp = Some((*dp).clone());
+                                                }
+                                                let col = if dp.enabled { GREEN } else { TEXT_TERTIARY };
+                                                pill_badge(ui, &dp.kind.to_ascii_uppercase(), col);
+                                            });
+                                            ui.add_space(6.0);
+                                        }
+                                    });
+                                });
+                        });
+                    }
+
+                    if let Some((dp, on)) = toggle_dp {
+                        match set_data_pack_enabled(&dp, on) {
+                            Ok(_) => {
+                                self.notify(
+                                    if on {
+                                        format!("Enabled data pack {}", dp.display_name)
+                                    } else {
+                                        format!("Disabled data pack {}", dp.display_name)
+                                    },
+                                    if on { GREEN } else { TEXT_SECONDARY },
+                                );
+                                self.refresh_packs();
+                            }
+                            Err(err) => {
+                                Self::set_status(&self.shared, err, None);
+                                self.notify("Could not toggle data pack", RED);
+                            }
+                        }
+                    }
+                    if let Some(dp) = delete_dp {
+                        if let Err(err) = delete_data_pack(&dp) {
+                            Self::set_status(&self.shared, err, None);
+                            self.notify("Could not delete data pack", RED);
+                        } else {
+                            self.notify(format!("Deleted {}", dp.display_name), TEXT_SECONDARY);
+                            self.refresh_packs();
+                        }
+                    }
                 }
             }
         }
@@ -3174,7 +3792,7 @@ impl HorizonOfflineApp {
             .show(ctx, |ui| {
                 ui.set_width(modal_w);
                 egui::Frame::new()
-                    .fill(Color32::from_rgb(18, 27, 46))
+                    .fill(theme::active().panel_bg)
                     .stroke(Stroke::new(1.0_f32, Color32::from_rgb(48, 66, 104)))
                     .corner_radius(CornerRadius::same(14))
                     .inner_margin(Margin::same(18))
@@ -3185,7 +3803,7 @@ impl HorizonOfflineApp {
                                 RichText::new("LAN Mod Sync Required")
                                     .size(16.0)
                                     .strong()
-                                    .color(TEXT_PRIMARY),
+                                    .color(theme::active().ink_primary),
                             );
                         });
                         ui.add_space(6.0);
@@ -3196,14 +3814,14 @@ impl HorizonOfflineApp {
                                     pending.manifest.host_name, pending.host_ip
                                 ))
                                 .size(12.5)
-                                .color(TEXT_SECONDARY),
+                                .color(theme::active().ink_secondary),
                             )
                             .wrap(),
                         );
                         ui.add_space(12.0);
 
                         egui::Frame::new()
-                            .fill(Color32::from_rgb(13, 20, 35))
+                            .fill(theme::active().input_bg)
                             .stroke(Stroke::new(1.0_f32, HAIRLINE))
                             .corner_radius(CornerRadius::same(10))
                             .inner_margin(Margin::symmetric(12, 10))
@@ -3221,7 +3839,7 @@ impl HorizonOfflineApp {
                                                 ))
                                                 .size(11.0)
                                                 .strong()
-                                                .color(GREEN),
+                                                .color(theme::active().live),
                                             );
                                             for m in &pending.diff.to_download {
                                                 ui.label(
@@ -3232,7 +3850,7 @@ impl HorizonOfflineApp {
                                                         format_size_short(m.size_bytes)
                                                     ))
                                                     .size(12.0)
-                                                    .color(TEXT_PRIMARY),
+                                                    .color(theme::active().ink_primary),
                                                 );
                                             }
                                             ui.add_space(4.0);
@@ -3245,13 +3863,13 @@ impl HorizonOfflineApp {
                                                 ))
                                                 .size(11.0)
                                                 .strong()
-                                                .color(ACCENT),
+                                                .color(theme::active().accent_soft),
                                             );
                                             for id in &pending.diff.to_enable {
                                                 ui.label(
                                                     RichText::new(format!("  • {id}"))
                                                         .size(12.0)
-                                                        .color(TEXT_PRIMARY),
+                                                        .color(theme::active().ink_primary),
                                                 );
                                             }
                                             ui.add_space(4.0);
@@ -3264,13 +3882,13 @@ impl HorizonOfflineApp {
                                                 ))
                                                 .size(11.0)
                                                 .strong()
-                                                .color(AMBER),
+                                                .color(theme::active().warn),
                                             );
                                             for id in &pending.diff.to_disable {
                                                 ui.label(
                                                     RichText::new(format!("  − {id}"))
                                                         .size(12.0)
-                                                        .color(TEXT_SECONDARY),
+                                                        .color(theme::active().ink_secondary),
                                                 );
                                             }
                                         }
@@ -3323,6 +3941,555 @@ impl HorizonOfflineApp {
 
     // ── Mods Tab ────────────────────────────────────────────────────────────
 
+    fn drain_ready_mod_icons(&mut self, ctx: &egui::Context) {
+        let batch: Vec<(String, Option<(u32, u32, Vec<u8>)>)> = self
+            .ready_icons
+            .lock()
+            .map(|mut q| std::mem::take(&mut *q))
+            .unwrap_or_default();
+        for (id, decoded) in batch {
+            let tex = decoded.map(|(w, h, rgba)| {
+                let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+                ctx.load_texture(format!("mod_icon_{id}"), img, egui::TextureOptions::LINEAR)
+            });
+            self.mod_icons.insert(id, tex);
+        }
+    }
+
+    fn request_catalog_icon(&mut self, id: &str, url: &str) {
+        if self.mod_icons.contains_key(id) || self.mod_icon_requested.contains(id) {
+            return;
+        }
+        self.mod_icon_requested.insert(id.to_owned());
+        let _ = self.icon_req_tx.send((
+            id.to_owned(),
+            url.trim().to_owned(),
+            PathBuf::from(&self.settings.game_dir),
+        ));
+    }
+
+    fn ensure_installed_mod_icon(&mut self, ctx: &egui::Context, m: &ModInfo, catalog: Option<&CatalogIndex>) {
+        if self.mod_icons.contains_key(&m.mod_id) {
+            return;
+        }
+        if let Some(png_bytes) = extract_hmod_icon_png(&m.path, &m.mod_id)
+            && let Some((w, h, rgba)) = decode_png_rgba(&png_bytes)
+        {
+            let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+            let tex = ctx.load_texture(
+                format!("mod_icon_{}", m.mod_id),
+                img,
+                egui::TextureOptions::LINEAR,
+            );
+            self.mod_icons.insert(m.mod_id.clone(), Some(tex));
+            return;
+        }
+        let url = catalog
+            .and_then(|c| c.projects.iter().find(|p| p.id == m.mod_id))
+            .map(|p| p.icon.as_str())
+            .unwrap_or("");
+        self.request_catalog_icon(&m.mod_id, url);
+    }
+
+    fn spawn_catalog_fetch(&mut self, ctx: egui::Context) {
+        if let Ok(mut g) = self.shared.lock() {
+            if g.catalog_loading {
+                return;
+            }
+            g.catalog_loading = true;
+            g.catalog_error = None;
+        }
+        self.catalog_fetched_once = true;
+        let shared = Arc::clone(&self.shared);
+        let game_dir = PathBuf::from(&self.settings.game_dir);
+        thread::spawn(move || {
+            let res = fetch_catalog_index(&game_dir);
+            if let Ok(mut g) = shared.lock() {
+                g.catalog_loading = false;
+                match res {
+                    Ok((idx, online)) => {
+                        g.catalog_index = Some(Arc::new(idx));
+                        g.catalog_online = online;
+                        g.catalog_error = None;
+                    }
+                    Err(err) => {
+                        g.catalog_error = Some(err);
+                    }
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn spawn_catalog_install(
+        &mut self,
+        ctx: egui::Context,
+        project: CatalogProject,
+        version: CatalogVersion,
+    ) {
+        if let Ok(mut g) = self.shared.lock() {
+            if g.catalog_installing.is_some() {
+                return;
+            }
+            g.catalog_installing = Some(project.id.clone());
+            g.catalog_notice = None;
+        }
+        let shared = Arc::clone(&self.shared);
+        let game_dir = PathBuf::from(&self.settings.game_dir);
+        let world = if self.selected_world.is_empty() {
+            None
+        } else {
+            Some(self.selected_world.clone())
+        };
+        thread::spawn(move || {
+            let res = install_catalog_project(&game_dir, &project, &version, world.as_deref());
+            if let Ok(mut g) = shared.lock() {
+                g.catalog_installing = None;
+                match res {
+                    Ok(_) => {
+                        g.catalog_notice =
+                            Some((format!("Installed {} v{}", project.name, version.version), false));
+                        g.catalog_needs_refresh = true;
+                    }
+                    Err(err) => {
+                        g.catalog_notice = Some((err, true));
+                    }
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn is_catalog_project_installed(&self, p: &CatalogProject, v: &CatalogVersion) -> bool {
+        match p.parsed_kind() {
+            CatalogKind::Mod | CatalogKind::NativeMod => self
+                .mods
+                .iter()
+                .any(|m| m.mod_id == p.id || m.file_name.eq_ignore_ascii_case(&v.file.name)),
+            CatalogKind::ResourcePack => self
+                .resource_packs
+                .iter()
+                .any(|r| r.file.eq_ignore_ascii_case(&v.file.name)),
+            CatalogKind::Shader | CatalogKind::ShaderPack => self
+                .shaders
+                .iter()
+                .any(|s| s.file.eq_ignore_ascii_case(&v.file.name)),
+            CatalogKind::DataPack => self.data_packs.iter().any(|d| {
+                d.file.eq_ignore_ascii_case(&v.file.name)
+                    || d.file
+                        .strip_suffix(".disabled")
+                        .is_some_and(|s| s.eq_ignore_ascii_case(&v.file.name))
+            }),
+            _ => false,
+        }
+    }
+
+    fn ui_catalog_browser(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if !self.catalog_fetched_once {
+            self.spawn_catalog_fetch(ctx.clone());
+        }
+
+        let (catalog, loading, online, error, installing, notice) = self
+            .shared
+            .lock()
+            .map(|g| {
+                (
+                    g.catalog_index.clone(),
+                    g.catalog_loading,
+                    g.catalog_online,
+                    g.catalog_error.clone(),
+                    g.catalog_installing.clone(),
+                    g.catalog_notice.clone(),
+                )
+            })
+            .unwrap_or((None, false, false, None, None, None));
+
+        let projects = catalog.as_ref().map(|c| c.projects.as_slice()).unwrap_or(&[]);
+        let count_mods = projects.iter().filter(|p| p.parsed_kind() == CatalogKind::Mod).count();
+        let count_native = projects.iter().filter(|p| p.parsed_kind() == CatalogKind::NativeMod).count();
+        let count_shaders = projects
+            .iter()
+            .filter(|p| matches!(p.parsed_kind(), CatalogKind::Shader | CatalogKind::ShaderPack))
+            .count();
+        let count_rp = projects
+            .iter()
+            .filter(|p| p.parsed_kind() == CatalogKind::ResourcePack)
+            .count();
+        let count_dp = projects
+            .iter()
+            .filter(|p| p.parsed_kind() == CatalogKind::DataPack)
+            .count();
+
+        let mut do_refresh = false;
+        full_grouped_card(ui, |ui| {
+            ui.add_space(4.0);
+            // Kind filter bar (matching playhorizon.dev/mods)
+            let kind_row = SplitRow::new(ui, 28.0, 38.0);
+            kind_row.left(ui, |ui, _| {
+                egui::ScrollArea::horizontal()
+                    .id_salt("cat_kinds_scroll")
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let kinds = [
+                                (CatalogKindFilter::All, format!("All ({})", projects.len())),
+                                (CatalogKindFilter::Mods, format!("Mods ({count_mods})")),
+                                (CatalogKindFilter::Native, format!("Native ({count_native})")),
+                                (CatalogKindFilter::Shaders, format!("Shaders ({count_shaders})")),
+                                (CatalogKindFilter::ResourcePacks, format!("Packs ({count_rp})")),
+                                (CatalogKindFilter::DataPacks, format!("Data ({count_dp})")),
+                            ];
+                            for (k, lbl) in kinds {
+                                let tone = if self.catalog_kind == k {
+                                    ButtonTone::Chip
+                                } else {
+                                    ButtonTone::ChipSoft
+                                };
+                                let w = (lbl.len() as f32 * 6.4 + 22.0).max(66.0);
+                                if ios_button(
+                                    ui,
+                                    &mut self.springs,
+                                    ("cat_kind", k as usize),
+                                    &lbl,
+                                    tone,
+                                    Vec2::new(w, 26.0),
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    self.catalog_kind = k;
+                                }
+                            }
+                        });
+                    });
+            });
+            kind_row.right(ui, |ui| {
+                if icon_refresh_button(ui, &mut self.springs, "cat_ref", !loading)
+                    .on_hover_text("Refresh Horizon mod catalog")
+                    .clicked()
+                {
+                    do_refresh = true;
+                }
+            });
+            ui.add_space(6.0);
+            hairline_divider(ui);
+            ui.add_space(6.0);
+
+            // Search + Sort row
+            let search_row = SplitRow::new(ui, 32.0, 196.0);
+            search_row.left(ui, |ui, left_w| {
+                let hint = format!("Search {} Horizon projects by name, author, or tag...", projects.len());
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.catalog_search)
+                        .margin(Margin::symmetric(10, 5))
+                        .desired_width((left_w - 8.0).max(110.0))
+                        .hint_text(hint),
+                );
+            });
+            search_row.right(ui, |ui| {
+                ios_segmented(
+                    ui,
+                    &mut self.springs,
+                    "cat_sort_seg",
+                    &mut self.catalog_sort,
+                    &[
+                        (CatalogSort::Downloads, "Popular"),
+                        (CatalogSort::Name, "A-Z"),
+                    ],
+                    88.0,
+                );
+            });
+            ui.add_space(4.0);
+        });
+
+        if do_refresh {
+            self.spawn_catalog_fetch(ctx.clone());
+        }
+
+        // Target world picker when browsing Data Packs
+        if self.catalog_kind == CatalogKindFilter::DataPacks {
+            ui.add_space(8.0);
+            let mut changed = false;
+            full_surface_card(ui, |ui| {
+                if self.worlds.is_empty() {
+                    ui.horizontal(|ui| {
+                        status_dot(ui, AMBER);
+                        ui.label(
+                            RichText::new("Create a world in Horizon first to install Data Packs into it.")
+                                .size(12.0)
+                                .color(theme::active().ink_secondary),
+                        );
+                    });
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Install Data Packs into world:").size(12.2).strong().color(theme::active().ink_primary));
+                        egui::ComboBox::from_id_salt("cat_dp_world")
+                            .width(220.0)
+                            .selected_text(&self.selected_world)
+                            .show_ui(ui, |ui| {
+                                for w in &self.worlds {
+                                    if ui
+                                        .selectable_label(self.selected_world == w.folder, &w.folder)
+                                        .clicked()
+                                    {
+                                        self.selected_world = w.folder.clone();
+                                        changed = true;
+                                    }
+                                }
+                            });
+                    });
+                }
+            });
+            if changed {
+                self.refresh_data_packs();
+            }
+        }
+
+        if let Some((msg, is_err)) = notice {
+            ui.add_space(8.0);
+            let accent = if is_err { RED } else { GREEN };
+            egui::Frame::new()
+                .fill(with_alpha(accent, 30))
+                .stroke(Stroke::new(1.0_f32, with_alpha(accent, 96)))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(12, 6))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        status_dot(ui, accent);
+                        ui.add(egui::Label::new(RichText::new(msg).size(12.0).color(theme::active().ink_primary)).wrap());
+                    });
+                });
+        }
+
+        if let Some(err) = error
+            && catalog.is_none()
+        {
+            ui.add_space(10.0);
+            full_surface_card(ui, |ui| {
+                ui.add_space(24.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(RichText::new("Could not load Horizon catalog").size(14.0).strong().color(theme::active().danger));
+                    ui.add_space(4.0);
+                    ui.add(egui::Label::new(RichText::new(err).size(12.0).color(theme::active().ink_secondary)).wrap());
+                });
+                ui.add_space(24.0);
+            });
+            return;
+        }
+
+        if catalog.is_none() {
+            ui.add_space(10.0);
+            full_surface_card(ui, |ui| {
+                ui.add_space(32.0);
+                ui.vertical_centered(|ui| {
+                    let (spin_rect, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+                    paint_spinner(ui, spin_rect.center(), 10.0, ACCENT);
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Loading Horizon mod catalog...").size(13.0).color(theme::active().ink_secondary));
+                });
+                ui.add_space(32.0);
+            });
+            return;
+        }
+
+        ui.add_space(8.0);
+        let mc_ver = self.active_mc_version();
+        let query = self.catalog_search.trim().to_ascii_lowercase();
+        let mut items: Vec<(&CatalogProject, &CatalogVersion)> = projects
+            .iter()
+            .filter_map(|p| {
+                let kind = p.parsed_kind();
+                let kind_ok = match self.catalog_kind {
+                    CatalogKindFilter::All => !matches!(kind, CatalogKind::Modpack | CatalogKind::Other),
+                    CatalogKindFilter::Mods => kind == CatalogKind::Mod,
+                    CatalogKindFilter::Native => kind == CatalogKind::NativeMod,
+                    CatalogKindFilter::Shaders => {
+                        matches!(kind, CatalogKind::Shader | CatalogKind::ShaderPack)
+                    }
+                    CatalogKindFilter::ResourcePacks => kind == CatalogKind::ResourcePack,
+                    CatalogKindFilter::DataPacks => kind == CatalogKind::DataPack,
+                };
+                if !kind_ok || !p.matches_query(&query) {
+                    return None;
+                }
+                let ver = p.best_version(&mc_ver)?;
+                Some((p, ver))
+            })
+            .collect();
+
+        match self.catalog_sort {
+            CatalogSort::Downloads => {
+                items.sort_by(|a, b| b.0.downloads.cmp(&a.0.downloads).then(a.0.name.cmp(&b.0.name)));
+            }
+            CatalogSort::Name => {
+                items.sort_by(|a, b| {
+                    a.0.name
+                        .to_ascii_lowercase()
+                        .cmp(&b.0.name.to_ascii_lowercase())
+                });
+            }
+        }
+
+        let mut want_install: Option<(CatalogProject, CatalogVersion)> = None;
+        let mut icons_to_fetch: Vec<(String, String)> = Vec::new();
+        let status_line = format!(
+            "Showing {} of {} projects{}",
+            items.len(),
+            projects.len(),
+            if loading {
+                " · refreshing..."
+            } else if online {
+                " · live from playhorizon.dev"
+            } else {
+                " · cached"
+            }
+        );
+        ui.label(RichText::new(status_line).size(11.2).color(theme::active().ink_tertiary));
+        ui.add_space(6.0);
+
+        if items.is_empty() {
+            full_surface_card(ui, |ui| {
+                ui.add_space(24.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(RichText::new("No projects match your search").size(13.0).color(theme::active().ink_secondary));
+                });
+                ui.add_space(24.0);
+            });
+        } else {
+            let max_show = items.len().min(120);
+            full_grouped_card(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("cat_list_scroll")
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        scroll_content(ui, |ui| {
+                            for (idx, (p, v)) in items.iter().take(max_show).enumerate() {
+                                if idx > 0 {
+                                    hairline_divider(ui);
+                                }
+                                ui.add_space(6.0);
+                                let installed = self.is_catalog_project_installed(p, v);
+                                let is_this_installing = installing.as_deref() == Some(p.id.as_str());
+                                let kind = p.parsed_kind();
+                                let kcol = match kind {
+                                    CatalogKind::Mod => theme::active().accent_soft,
+                                    CatalogKind::NativeMod => theme::active().live,
+                                    CatalogKind::Shader | CatalogKind::ShaderPack => theme::active().warn,
+                                    CatalogKind::ResourcePack => theme::active().accent_soft,
+                                    CatalogKind::DataPack => theme::active().live,
+                                    _ => theme::active().ink_secondary,
+                                };
+                                let row = SplitRow::new(ui, 54.0, 168.0);
+                                row.paint_hover(ui, &mut self.springs, ("cat_row", &p.id));
+                                row.left(ui, |ui, _| {
+                                    if ui.is_rect_visible(ui.max_rect())
+                                        && !self.mod_icons.contains_key(&p.id)
+                                        && !self.mod_icon_requested.contains(&p.id)
+                                    {
+                                        icons_to_fetch.push((p.id.clone(), p.icon.clone()));
+                                    }
+                                    let icon_tex = self.mod_icons.get(&p.id).and_then(|o| o.as_ref());
+                                    paint_mod_icon(ui, icon_tex, &p.name, kcol);
+                                    ui.add_space(10.0);
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 2.0;
+                                        ui.horizontal(|ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&p.name)
+                                                        .size(13.0)
+                                                        .strong()
+                                                        .color(theme::active().ink_primary),
+                                                )
+                                                .truncate(),
+                                            );
+                                            let author = p
+                                                .authors
+                                                .first()
+                                                .map(String::as_str)
+                                                .unwrap_or("Horizon");
+                                            let meta = format!(
+                                                "v{} · {} · {} downloads",
+                                                v.version,
+                                                author,
+                                                format_downloads(p.downloads)
+                                            );
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(meta)
+                                                        .size(10.8)
+                                                        .color(theme::active().ink_tertiary),
+                                                )
+                                                .truncate(),
+                                            );
+                                        });
+                                        if !p.summary.is_empty() {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&p.summary)
+                                                        .size(11.3)
+                                                        .color(theme::active().ink_secondary),
+                                                )
+                                                .truncate(),
+                                            );
+                                        }
+                                    });
+                                });
+                                row.right(ui, |ui| {
+                                    let btn_lbl = if is_this_installing {
+                                        "Installing"
+                                    } else if installed {
+                                        "Installed"
+                                    } else {
+                                        "Install"
+                                    };
+                                    let tone = if installed {
+                                        ButtonTone::ChipSoft
+                                    } else {
+                                        ButtonTone::Chip
+                                    };
+                                    let can_click = installing.is_none()
+                                        && !(p.parsed_kind() == CatalogKind::DataPack
+                                            && self.selected_world.is_empty());
+                                    if ios_button(
+                                        ui,
+                                        &mut self.springs,
+                                        ("cat_inst", &p.id),
+                                        btn_lbl,
+                                        tone,
+                                        Vec2::new(84.0, 26.0),
+                                        can_click,
+                                    )
+                                    .clicked()
+                                    {
+                                        want_install = Some(((*p).clone(), (*v).clone()));
+                                    }
+                                    let kind = p.parsed_kind();
+                                    let kcol = match kind {
+                                        CatalogKind::Mod => ACCENT,
+                                        CatalogKind::NativeMod => GREEN,
+                                        CatalogKind::Shader | CatalogKind::ShaderPack => AMBER,
+                                        CatalogKind::ResourcePack => ACCENT,
+                                        CatalogKind::DataPack => GREEN,
+                                        _ => TEXT_SECONDARY,
+                                    };
+                                    pill_badge(ui, kind.label(), kcol);
+                                });
+                                ui.add_space(6.0);
+                            }
+                        });
+                    });
+            });
+        }
+
+        for (id, url) in icons_to_fetch {
+            self.request_catalog_icon(&id, &url);
+        }
+        if let Some((p, v)) = want_install {
+            self.spawn_catalog_install(ctx.clone(), p, v);
+        }
+    }
+
     fn ui_mods_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, busy: bool) {
         let mut do_add = false;
         let mut do_open = false;
@@ -3331,7 +4498,7 @@ impl HorizonOfflineApp {
         page_header(
             ui,
             "Your mods",
-            "Toggle installed Horizon .hmod packages, share mods on LAN, or sync with a LAN host.",
+            "Toggle installed .hmod packages, browse playhorizon.dev mods, or sync on LAN.",
             CTA_PILL_SIZE.x + ROW_CHIP_SIZE.x + 56.0,
             |ui| {
                 if ios_button(ui, &mut self.springs, "mods_add", "+ Add .hmod", ButtonTone::PrimaryPill, CTA_PILL_SIZE, true).clicked() {
@@ -3348,9 +4515,179 @@ impl HorizonOfflineApp {
                 }
             },
         );
+        ui.add_space(8.0);
+
+        let catalog_total = self
+            .shared
+            .lock()
+            .ok()
+            .and_then(|g| g.catalog_index.as_ref().map(|c| c.projects.len()))
+            .unwrap_or(0);
+        let inst_lbl = format!("Installed ({})", self.mods.len());
+        let browse_lbl = if catalog_total > 0 {
+            format!("Browse Catalog ({catalog_total})")
+        } else {
+            "Browse Catalog".to_owned()
+        };
+        ui.horizontal(|ui| {
+            ios_segmented(
+                ui,
+                &mut self.springs,
+                "mods_subtab_seg",
+                &mut self.mods_subtab,
+                &[
+                    (ModsSubTab::Installed, &inst_lbl),
+                    (ModsSubTab::Browse, &browse_lbl),
+                ],
+                156.0,
+            );
+        });
         ui.add_space(10.0);
 
-        // ── LAN Mod Sync Card (Share as Host / Sync from Host IP / Auto-Discovered Hosts) ──
+        let game_dir = PathBuf::from(&self.settings.game_dir);
+        if do_open {
+            let dir = game_dir.join("horizon-mods");
+            let _ = std::fs::create_dir_all(&dir);
+            if let Err(err) = open_folder_in_explorer(&dir) {
+                Self::set_status(&self.shared, err, None);
+            }
+        }
+        if do_ref {
+            self.refresh_mods();
+            if self.mods_subtab == ModsSubTab::Browse {
+                self.spawn_catalog_fetch(ctx.clone());
+            }
+            self.notify("Rescanned mods", ACCENT);
+        }
+        if do_add {
+            let mut dialog = rfd::FileDialog::new().add_filter("Horizon Mod", &["hmod"]);
+            let mods_dir = game_dir.join("horizon-mods");
+            if let Some(start) = closest_existing_dir(&mods_dir) {
+                dialog = dialog.set_directory(start);
+            }
+            if let Some(files) = dialog.pick_files() {
+                let _ = std::fs::create_dir_all(&mods_dir);
+                let mut added = 0usize;
+                for src in files {
+                    if let Some(name) = src.file_name() {
+                        let dst = mods_dir.join(name);
+                        if std::fs::copy(&src, &dst).is_ok() {
+                            added += 1;
+                        }
+                    }
+                }
+                if added > 0 {
+                    let msg = if added == 1 {
+                        "Added 1 mod".to_owned()
+                    } else {
+                        format!("Added {added} mods")
+                    };
+                    Self::set_status(&self.shared, msg.clone(), None);
+                    self.notify(msg, GREEN);
+                    self.refresh_mods();
+                }
+            }
+        }
+
+        if self.mods_subtab == ModsSubTab::Browse {
+            self.ui_catalog_browser(ui, ctx);
+            return;
+        }
+        let enabled_count = self.mods.iter().filter(|m| m.enabled).count();
+        let total_size: u64 = self.mods.iter().map(|m| m.size_bytes).sum();
+
+        // ── Search, Filter & Bulk Actions Bar ──
+        let mut bulk_enable: Option<bool> = None;
+        full_grouped_card(ui, |ui| {
+            ui.add_space(4.0);
+            let top = SplitRow::new(ui, 28.0, 178.0);
+            top.left(ui, |ui, left_w| {
+                status_dot(ui, if enabled_count > 0 { GREEN } else { TEXT_TERTIARY });
+                let summary = format!(
+                    "{enabled_count} of {} enabled · {}",
+                    self.mods.len(),
+                    format_size_short(total_size)
+                );
+                left_label(
+                    ui,
+                    (left_w - 18.0).max(80.0),
+                    RichText::new(summary).size(12.2).strong().color(theme::active().ink_primary),
+                );
+            });
+            top.right(ui, |ui| {
+                let any_enabled = enabled_count > 0;
+                let any_disabled = enabled_count < self.mods.len();
+                if ios_button(
+                    ui,
+                    &mut self.springs,
+                    "mods_dis_all",
+                    "Disable All",
+                    ButtonTone::ChipSoft,
+                    Vec2::new(84.0, 26.0),
+                    any_enabled,
+                )
+                .clicked()
+                {
+                    bulk_enable = Some(false);
+                }
+                if ios_button(
+                    ui,
+                    &mut self.springs,
+                    "mods_en_all",
+                    "Enable All",
+                    ButtonTone::ChipSoft,
+                    Vec2::new(84.0, 26.0),
+                    any_disabled,
+                )
+                .clicked()
+                {
+                    bulk_enable = Some(true);
+                }
+            });
+            ui.add_space(6.0);
+            hairline_divider(ui);
+            ui.add_space(6.0);
+
+            let filter_row = SplitRow::new(ui, 32.0, 210.0);
+            filter_row.left(ui, |ui, left_w| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.mods_search)
+                        .margin(Margin::symmetric(10, 5))
+                        .desired_width((left_w - 8.0).max(110.0))
+                        .hint_text("Search mods by name, ID, or description..."),
+                );
+            });
+            filter_row.right(ui, |ui| {
+                ios_segmented(
+                    ui,
+                    &mut self.springs,
+                    "mods_filter_seg",
+                    &mut self.mods_filter,
+                    &[
+                        (FilterMode::All, "All"),
+                        (FilterMode::Enabled, "Active"),
+                        (FilterMode::Disabled, "Off"),
+                    ],
+                    60.0,
+                );
+            });
+            ui.add_space(4.0);
+        });
+        if let Some(on) = bulk_enable {
+            if let Err(err) = set_all_mods_enabled(&game_dir, &self.mods, on) {
+                Self::set_status(&self.shared, err, None);
+                self.notify("Could not update mods", RED);
+            } else {
+                self.notify(
+                    if on { "Enabled all mods" } else { "Disabled all mods" },
+                    if on { GREEN } else { TEXT_SECONDARY },
+                );
+                self.refresh_mods();
+            }
+        }
+        ui.add_space(8.0);
+
+        // ── Collapsible LAN Mod Sync Card ──
         let (lan_ip, lan_notice, lan_probing) = self
             .shared
             .lock()
@@ -3364,10 +4701,11 @@ impl HorizonOfflineApp {
 
         let mut want_host_toggle: Option<bool> = None;
         let mut check_host: Option<(String, u16)> = None;
+        let is_sharing_now = self.lan_host.is_some();
+        let lan_expanded = self.show_lan_sync || is_sharing_now || !discovered.is_empty();
 
         full_grouped_card(ui, |ui| {
-            // Row 1: Share Mods on LAN switch (responsive on narrow screens)
-            ui.add_space(5.0);
+            ui.add_space(4.0);
             let mut is_sharing = self.lan_host.is_some();
             let enabled_hmod_count = self
                 .mods
@@ -3377,68 +4715,66 @@ impl HorizonOfflineApp {
             let detail = if let Some(host) = &self.lan_host {
                 let ip_txt = lan_ip.as_deref().unwrap_or("LAN");
                 format!("Sharing {enabled_hmod_count} .hmod(s) + LAN skins on {ip_txt}:{}", host.port)
+            } else if !discovered.is_empty() {
+                format!("{} LAN host(s) found on your network", discovered.len())
             } else {
-                "Let joining PCs auto-download your enabled mods & see custom skins".to_owned()
+                "Share enabled mods & skins or sync from a LAN host".to_owned()
             };
-            let narrow_lan = ui.available_width() < 520.0;
-            let row = SplitRow::new(ui, 28.0, 50.0);
-            row.left(ui, |ui, left_w| {
-                status_dot(ui, if is_sharing { GREEN } else { TEXT_TERTIARY });
-                left_label(ui, 138.0, RichText::new("Share Mods & Skins").size(12.5).strong().color(TEXT_PRIMARY));
-                if !narrow_lan {
+            let hdr = SplitRow::new(ui, 28.0, 134.0);
+            hdr.left(ui, |ui, left_w| {
+                status_dot(ui, if is_sharing { GREEN } else if !discovered.is_empty() { ACCENT } else { TEXT_TERTIARY });
+                left_label(ui, 118.0, RichText::new("LAN Mod Sync").size(12.5).strong().color(theme::active().ink_primary));
+                if left_w > 240.0 {
                     left_label(
                         ui,
-                        (left_w - 156.0).max(50.0),
-                        RichText::new(&detail).size(11.8).color(TEXT_SECONDARY),
+                        (left_w - 138.0).max(50.0),
+                        RichText::new(&detail).size(11.5).color(theme::active().ink_secondary),
                     );
                 }
             });
-            row.right(ui, |ui| {
+            hdr.right(ui, |ui| {
                 if ios_toggle(ui, &mut self.springs, "lan_share_mods_sw", &mut is_sharing) {
                     want_host_toggle = Some(is_sharing);
                 }
+                let exp_lbl = if lan_expanded { "Hide" } else { "Sync" };
+                if ios_button(
+                    ui,
+                    &mut self.springs,
+                    "lan_expand_btn",
+                    exp_lbl,
+                    ButtonTone::ChipSoft,
+                    Vec2::new(66.0, 26.0),
+                    true,
+                )
+                .clicked()
+                {
+                    self.show_lan_sync = !lan_expanded;
+                }
             });
-            if narrow_lan {
-                ui.horizontal(|ui| {
-                    ui.add_space(18.0);
-                    ui.add(egui::Label::new(RichText::new(&detail).size(11.5).color(TEXT_SECONDARY)).wrap());
-                });
-            }
-            ui.add_space(5.0);
-            hairline_divider(ui);
+            ui.add_space(4.0);
 
-            // Row 2: Connect / Sync from Host IP (responsive on narrow screens)
-            ui.add_space(5.0);
-            if ui.available_width() < 460.0 {
-                ui.label(RichText::new("Sync from Host IP").size(12.0).color(TEXT_SECONDARY));
-                ui.add_space(4.0);
+            if lan_expanded {
+                hairline_divider(ui);
+                ui.add_space(5.0);
                 let row2 = SplitRow::new(ui, 30.0, 102.0);
                 row2.left(ui, |ui, left_w| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.lan_host_ip_input)
-                            .margin(Margin::symmetric(10, 6))
-                            .desired_width((left_w - 8.0).max(90.0))
-                            .hint_text("e.g. 192.168.100.49"),
-                    );
-                });
-                row2.right(ui, |ui| {
-                    let can_check = !busy && !lan_probing && !self.lan_host_ip_input.trim().is_empty();
-                    let lbl = if lan_probing { "Checking..." } else { "Check LAN" };
-                    if ios_button(ui, &mut self.springs, "lan_check_btn", lbl, ButtonTone::Chip, Vec2::new(96.0, 26.0), can_check).clicked() {
-                        check_host = Some((self.lan_host_ip_input.trim().to_owned(), LAN_SYNC_PORT));
+                    if left_w > 260.0 {
+                        left_label(ui, 120.0, RichText::new("Sync from Host IP").size(12.0).color(theme::active().ink_secondary));
+                        let input_w = (left_w - 132.0).clamp(100.0, 220.0);
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.lan_host_ip_input)
+                                .margin(Margin::symmetric(10, 5))
+                                .desired_width(input_w)
+                                .hint_text("e.g. 192.168.100.49"),
+                        );
+                    } else {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.lan_host_ip_input)
+                                .margin(Margin::symmetric(10, 5))
+                                .desired_width((left_w - 8.0).max(90.0))
+                                .hint_text("Host IP (e.g. 192.168.1.10)"),
+                        );
                     }
-                });
-            } else {
-                let row2 = SplitRow::new(ui, 30.0, 102.0);
-                row2.left(ui, |ui, left_w| {
-                    left_label(ui, 132.0, RichText::new("Sync from Host IP").size(12.5).color(TEXT_SECONDARY));
-                    let input_w = (left_w - 144.0).clamp(100.0, 220.0);
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.lan_host_ip_input)
-                            .margin(Margin::symmetric(10, 6))
-                            .desired_width(input_w)
-                            .hint_text("e.g. 192.168.100.49"),
-                    );
                 });
                 row2.right(ui, |ui| {
                     let can_check = !busy && !lan_probing && !self.lan_host_ip_input.trim().is_empty();
@@ -3457,44 +4793,43 @@ impl HorizonOfflineApp {
                         check_host = Some((self.lan_host_ip_input.trim().to_owned(), LAN_SYNC_PORT));
                     }
                 });
-            }
-            ui.add_space(5.0);
+                ui.add_space(5.0);
 
-            // Discovered LAN hosts on the local network (when not hosting)
-            if self.lan_host.is_none() && !discovered.is_empty() {
-                for (idx, h) in discovered.iter().enumerate() {
-                    hairline_divider(ui);
-                    ui.add_space(5.0);
-                    let row_h = SplitRow::new(ui, 26.0, 102.0);
-                    row_h.left(ui, |ui, left_w| {
-                        status_dot(ui, ACCENT);
-                        left_label(
-                            ui,
-                            (left_w - 18.0).max(80.0),
-                            RichText::new(format!(
-                                "LAN host found: {} ({}) · {} mod(s)",
-                                h.host_name, h.ip, h.mods_count
-                            ))
-                            .size(12.0)
-                            .color(TEXT_PRIMARY),
-                        );
-                    });
-                    row_h.right(ui, |ui| {
-                        if ios_button(
-                            ui,
-                            &mut self.springs,
-                            ("lan_disc_sync", idx),
-                            "Sync Mods",
-                            ButtonTone::Chip,
-                            Vec2::new(96.0, 26.0),
-                            !busy && !lan_probing,
-                        )
-                        .clicked()
-                        {
-                            check_host = Some((h.ip.clone(), h.port));
-                        }
-                    });
-                    ui.add_space(5.0);
+                if self.lan_host.is_none() && !discovered.is_empty() {
+                    for (idx, h) in discovered.iter().enumerate() {
+                        hairline_divider(ui);
+                        ui.add_space(5.0);
+                        let row_h = SplitRow::new(ui, 26.0, 102.0);
+                        row_h.left(ui, |ui, left_w| {
+                            status_dot(ui, ACCENT);
+                            left_label(
+                                ui,
+                                (left_w - 18.0).max(80.0),
+                                RichText::new(format!(
+                                    "LAN host found: {} ({}) · {} mod(s)",
+                                    h.host_name, h.ip, h.mods_count
+                                ))
+                                .size(12.0)
+                                .color(theme::active().ink_primary),
+                            );
+                        });
+                        row_h.right(ui, |ui| {
+                            if ios_button(
+                                ui,
+                                &mut self.springs,
+                                ("lan_disc_sync", idx),
+                                "Sync Mods",
+                                ButtonTone::Chip,
+                                Vec2::new(96.0, 26.0),
+                                !busy && !lan_probing,
+                            )
+                            .clicked()
+                            {
+                                check_host = Some((h.ip.clone(), h.port));
+                            }
+                        });
+                        ui.add_space(5.0);
+                    }
                 }
             }
         });
@@ -3503,14 +4838,14 @@ impl HorizonOfflineApp {
             ui.add_space(8.0);
             let accent = if is_err { RED } else { GREEN };
             egui::Frame::new()
-                .fill(blend_over(CANVAS, accent, 0.12))
-                .stroke(Stroke::new(1.0_f32, blend_over(CANVAS, accent, 0.35)))
+                .fill(with_alpha(accent, 30))
+                .stroke(Stroke::new(1.0_f32, with_alpha(accent, 96)))
                 .corner_radius(CornerRadius::same(8))
                 .inner_margin(Margin::symmetric(12, 6))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         status_dot(ui, accent);
-                        ui.add(egui::Label::new(RichText::new(msg).size(12.0).color(TEXT_PRIMARY)).wrap());
+                        ui.add(egui::Label::new(RichText::new(msg).size(12.0).color(theme::active().ink_primary)).wrap());
                     });
                 });
         }
@@ -3523,60 +4858,63 @@ impl HorizonOfflineApp {
         }
         ui.add_space(10.0);
 
-        if do_open {
-            let dir = PathBuf::from(&self.settings.game_dir).join("horizon-mods");
-            if let Err(err) = open_folder_in_explorer(&dir) {
-                Self::set_status(&self.shared, err, None);
-            }
-        }
-        if do_ref {
-            self.refresh_mods();
-            self.notify("Rescanned mods folder", ACCENT);
-        }
-        if do_add {
-            let mut dialog = rfd::FileDialog::new().add_filter("Horizon Mod", &["hmod"]);
-            let mods_dir = PathBuf::from(&self.settings.game_dir).join("horizon-mods");
-            if let Some(start) = closest_existing_dir(&mods_dir) {
-                dialog = dialog.set_directory(start);
-            }
-            if let Some(src) = dialog.pick_file()
-                && let Some(name) = src.file_name()
-            {
-                let dst = mods_dir.join(name);
-                if let Some(p) = dst.parent() {
-                    let _ = std::fs::create_dir_all(p);
-                }
-                if let Err(err) = std::fs::copy(&src, &dst) {
-                    Self::set_status(&self.shared, format!("Copy failed: {err}"), None);
-                    self.notify("Could not add mod", RED);
-                } else {
-                    let fname = name.to_string_lossy().into_owned();
-                    Self::set_status(&self.shared, format!("Added {fname}"), None);
-                    self.notify(format!("Added {fname}"), GREEN);
-                    self.refresh_mods();
-                }
-            }
+        let mut toggled: Option<(String, bool)> = None;
+        let mut to_delete: Option<ModInfo> = None;
+
+        // Pre-populate installed mod icons from .hmod archives or catalog cache
+        let cat_ref = self
+            .shared
+            .lock()
+            .ok()
+            .and_then(|g| g.catalog_index.clone());
+        let mods_snapshot: Vec<ModInfo> = self.mods.clone();
+        for m in &mods_snapshot {
+            self.ensure_installed_mod_icon(ctx, m, cat_ref.as_deref());
         }
 
-        let game_dir = PathBuf::from(&self.settings.game_dir);
-        let mut toggled: Option<(String, bool)> = None;
+        let query = self.mods_search.trim().to_ascii_lowercase();
+        let filter = self.mods_filter;
+        let filtered_mods: Vec<&ModInfo> = self
+            .mods
+            .iter()
+            .filter(|m| {
+                let ok_f = match filter {
+                    FilterMode::All => true,
+                    FilterMode::Enabled => m.enabled,
+                    FilterMode::Disabled => !m.enabled,
+                };
+                let ok_q = query.is_empty()
+                    || m.name.to_ascii_lowercase().contains(&query)
+                    || m.mod_id.to_ascii_lowercase().contains(&query)
+                    || m.description.to_ascii_lowercase().contains(&query);
+                ok_f && ok_q
+            })
+            .collect();
 
         if self.mods.is_empty() {
             full_surface_card(ui, |ui| {
                 ui.add_space(34.0);
                 ui.vertical_centered(|ui| {
-                    ui.label(RichText::new("No mods installed yet").size(14.5).strong().color(TEXT_PRIMARY));
+                    ui.label(RichText::new("No mods installed yet").size(14.5).strong().color(theme::active().ink_primary));
                     ui.add_space(4.0);
                     ui.add(
                         egui::Label::new(
-                            RichText::new("Click '+ Add .hmod' above or drop files into horizon-mods/ to manage them here.")
+                            RichText::new("Click '+ Add .hmod' above or drag & drop .hmod files onto this window.")
                                 .size(12.5)
-                                .color(TEXT_SECONDARY),
+                                .color(theme::active().ink_secondary),
                         )
                         .wrap(),
                     );
                 });
                 ui.add_space(34.0);
+            });
+        } else if filtered_mods.is_empty() {
+            full_surface_card(ui, |ui| {
+                ui.add_space(24.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(RichText::new("No mods match your search or filter").size(13.0).color(theme::active().ink_secondary));
+                });
+                ui.add_space(24.0);
             });
         } else {
             full_grouped_card(ui, |ui| {
@@ -3584,38 +4922,90 @@ impl HorizonOfflineApp {
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         scroll_content(ui, |ui| {
-                            for (idx, m) in self.mods.iter().enumerate() {
+                            for (idx, m) in filtered_mods.iter().enumerate() {
                                 if idx > 0 {
                                     hairline_divider(ui);
                                 }
                                 ui.add_space(6.0);
-                                let row = SplitRow::new(ui, 36.0, 84.0);
+                                let has_desc = !m.description.is_empty();
+                                let row_h = if has_desc { 54.0 } else { 48.0 };
+                                let kind_accent = match m.kind.as_str() {
+                                    "native" => theme::active().live,
+                                    "wasm" => theme::active().accent_soft,
+                                    _ => theme::active().warn,
+                                };
+                                let row = SplitRow::new(ui, row_h, ROW_CHIP_SIZE.x + 166.0);
                                 row.paint_hover(ui, &mut self.springs, ("mod_row", &m.mod_id));
                                 row.left(ui, |ui, _| {
                                     let mut on = m.enabled;
                                     if ios_toggle(ui, &mut self.springs, ("mod_sw", &m.mod_id), &mut on) {
                                         toggled = Some((m.mod_id.clone(), on));
                                     }
-                                    ui.add_space(8.0);
+                                    ui.add_space(10.0);
+                                    let icon_tex = self.mod_icons.get(&m.mod_id).and_then(|o| o.as_ref());
+                                    paint_mod_icon(ui, icon_tex, &m.name, kind_accent);
+                                    ui.add_space(10.0);
                                     ui.vertical(|ui| {
-                                        ui.add(egui::Label::new(RichText::new(&m.name).size(13.0).strong().color(TEXT_PRIMARY)).truncate());
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(format!("{} · v{}", m.mod_id, m.version))
-                                                    .size(11.0)
-                                                    .color(TEXT_SECONDARY),
-                                            )
-                                            .truncate(),
-                                        );
+                                        ui.spacing_mut().item_spacing.y = 2.0;
+                                        ui.horizontal(|ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&m.name)
+                                                        .size(13.0)
+                                                        .strong()
+                                                        .color(theme::active().ink_primary),
+                                                )
+                                                .truncate(),
+                                            );
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "v{} · {} · {}",
+                                                    m.version,
+                                                    m.mod_id,
+                                                    format_size_short(m.size_bytes)
+                                                ))
+                                                .size(10.8)
+                                                .color(theme::active().ink_tertiary),
+                                            );
+                                        });
+                                        if has_desc {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&m.description)
+                                                        .size(11.2)
+                                                        .color(theme::active().ink_secondary),
+                                                )
+                                                .truncate(),
+                                            );
+                                        }
                                     });
                                 });
                                 row.right(ui, |ui| {
+                                    if ios_button(
+                                        ui,
+                                        &mut self.springs,
+                                        ("mod_del", &m.mod_id),
+                                        "Delete",
+                                        ButtonTone::ChipSoft,
+                                        ROW_CHIP_SIZE,
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        to_delete = Some((*m).clone());
+                                    }
                                     let kind_col = match m.kind.as_str() {
                                         "native" => GREEN,
                                         "wasm" => ACCENT,
                                         _ => AMBER,
                                     };
                                     pill_badge(ui, &m.kind.to_ascii_uppercase(), kind_col);
+                                    let side_col = match m.side.as_str() {
+                                        "client" => ACCENT,
+                                        "server" => AMBER,
+                                        _ => TEXT_SECONDARY,
+                                    };
+                                    pill_badge(ui, &m.side.to_ascii_uppercase(), side_col);
                                 });
                                 ui.add_space(6.0);
                             }
@@ -3631,6 +5021,18 @@ impl HorizonOfflineApp {
                 if on { GREEN } else { TEXT_SECONDARY },
             );
             self.refresh_mods();
+        }
+        if let Some(m) = to_delete {
+            match delete_mod(&game_dir, &m) {
+                Ok(()) => {
+                    self.notify(format!("Removed mod {}", m.name), TEXT_SECONDARY);
+                    self.refresh_mods();
+                }
+                Err(err) => {
+                    Self::set_status(&self.shared, err, None);
+                    self.notify("Could not delete mod", RED);
+                }
+            }
         }
     }
 
@@ -3664,6 +5066,84 @@ impl HorizonOfflineApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 scroll_content(ui, |ui| {
+                    // ── Appearance & Interface (Glass / Blocks, Dark / Light, Rain, Reduced Motion) ──
+                    section_caption(ui, tr("Appearance & Interface"));
+                    let mut theme_changed = false;
+                    full_grouped_card(ui, |ui| {
+                        let th = theme::active();
+                        ui.add_space(5.0);
+                        let r1 = SplitRow::new(ui, 44.0, 196.0);
+                        r1.left(ui, |ui, _| {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.label(RichText::new(tr("Visual Style")).size(12.5).strong().color(th.ink_primary));
+                                ui.label(
+                                    RichText::new(tr("Glass floats frosted plates over the sky; Blocks uses solid structured plates."))
+                                        .size(11.0)
+                                        .color(th.ink_secondary),
+                                );
+                            });
+                        });
+                        r1.right(ui, |ui| {
+                            if ios_segmented(
+                                ui,
+                                &mut self.springs,
+                                "set_ui_style_seg",
+                                &mut self.settings.ui_style,
+                                &[(UiStyle::Glass, tr("Glass")), (UiStyle::Blocks, tr("Blocks"))],
+                                88.0,
+                            ) {
+                                theme_changed = true;
+                            }
+                        });
+                        ui.add_space(5.0);
+                        hairline_divider(ui);
+                        ui.add_space(5.0);
+
+                        let r3 = SplitRow::new(ui, 44.0, 48.0);
+                        r3.left(ui, |ui, _| {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.label(RichText::new(tr("Ambient Rain")).size(12.5).strong().color(th.ink_primary));
+                                ui.label(
+                                    RichText::new(tr("Subtle drifting rain streaks over the Glass sky backdrop."))
+                                        .size(11.0)
+                                        .color(th.ink_secondary),
+                                );
+                            });
+                        });
+                        r3.right(ui, |ui| {
+                            if ios_toggle(ui, &mut self.springs, "set_ambient_rain_sw", &mut self.settings.ambient_rain) {
+                                theme_changed = true;
+                            }
+                        });
+                        ui.add_space(5.0);
+                        hairline_divider(ui);
+                        ui.add_space(5.0);
+
+                        let r4 = SplitRow::new(ui, 44.0, 48.0);
+                        r4.left(ui, |ui, _| {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.label(RichText::new(tr("Reduced Motion")).size(12.5).strong().color(th.ink_primary));
+                                ui.label(
+                                    RichText::new(tr("Freeze ambient sky animations and snap UI transitions immediately."))
+                                        .size(11.0)
+                                        .color(th.ink_secondary),
+                                );
+                            });
+                        });
+                        r4.right(ui, |ui| {
+                            if ios_toggle(ui, &mut self.springs, "set_reduced_motion_sw", &mut self.settings.reduced_motion) {
+                                theme_changed = true;
+                            }
+                        });
+                        ui.add_space(5.0);
+                    });
+                    if theme_changed {
+                        self.save_current_settings();
+                    }
+                    ui.add_space(12.0);
                     ui.add_space(4.0);
                     let label_w = if ui.available_width() < 520.0 { 108.0 } else { 126.0 };
 
@@ -3689,7 +5169,7 @@ impl HorizonOfflineApp {
                         hairline_divider(ui);
                         ui.add_space(5.0);
                         ui.horizontal_wrapped(|ui| {
-                            left_label(ui, label_w, RichText::new("Parallel jobs").size(12.5).color(TEXT_SECONDARY));
+                            left_label(ui, label_w, RichText::new("Parallel jobs").size(12.5).color(theme::active().ink_secondary));
                             ui.add(egui::Slider::new(&mut self.settings.download_jobs, 1..=24));
                         });
                         ui.add_space(5.0);
@@ -3718,7 +5198,7 @@ impl HorizonOfflineApp {
                         };
                         let avail_card_w = ui.available_width();
                         if avail_card_w < 500.0 {
-                            ui.label(RichText::new("Graphics preset").size(12.0).color(TEXT_SECONDARY));
+                            ui.label(RichText::new("Graphics preset").size(12.0).color(theme::active().ink_secondary));
                             ui.add_space(4.0);
                             let row = SplitRow::new(ui, 30.0, 114.0);
                             row.left(ui, |ui, left_w| {
@@ -3740,7 +5220,7 @@ impl HorizonOfflineApp {
                         } else {
                             let row = SplitRow::new(ui, 30.0, 116.0);
                             row.left(ui, |ui, left_w| {
-                                left_label(ui, label_w, RichText::new("Graphics preset").size(12.5).color(TEXT_SECONDARY));
+                                left_label(ui, label_w, RichText::new("Graphics preset").size(12.5).color(theme::active().ink_secondary));
                                 let combo_w = (left_w - label_w - 14.0).clamp(150.0, 260.0);
                                 egui::ComboBox::from_id_salt("settings_perf_preset")
                                     .width(combo_w)
@@ -3774,7 +5254,7 @@ impl HorizonOfflineApp {
                         ui.add_space(5.0);
                         let combo_w = (ui.available_width() - label_w - 18.0).clamp(150.0, 260.0);
                         ui.horizontal(|ui| {
-                            left_label(ui, label_w, RichText::new("Graphics API").size(12.5).color(TEXT_SECONDARY));
+                            left_label(ui, label_w, RichText::new("Graphics API").size(12.5).color(theme::active().ink_secondary));
                             let api_label = match self.settings.graphics_api.as_str() {
                                 "metal" => "Metal (Best for macOS)",
                                 "dx12" => "DirectX 12 (Best for Laptops)",
@@ -3805,7 +5285,7 @@ impl HorizonOfflineApp {
 
                         ui.add_space(5.0);
                         ui.horizontal(|ui| {
-                            left_label(ui, label_w, RichText::new("GPU preference").size(12.5).color(TEXT_SECONDARY));
+                            left_label(ui, label_w, RichText::new("GPU preference").size(12.5).color(theme::active().ink_secondary));
                             let gpu_label = match self.settings.gpu_adapter.as_str() {
                                 "intel" => "Intel (Iris Xe / Integrated)",
                                 "nvidia" => "NVIDIA (GeForce)",
@@ -3851,7 +5331,7 @@ impl HorizonOfflineApp {
                         egui::Label::new(
                             RichText::new("Tip: On 2 GB VRAM laptops (e.g. MX330 + Intel Iris Xe), apply Laptop / 2 GB VRAM preset + DirectX 12 + Intel GPU.")
                                 .size(11.5)
-                                .color(TEXT_TERTIARY),
+                                .color(theme::active().ink_tertiary),
                         )
                         .wrap(),
                     );
@@ -3892,14 +5372,14 @@ impl HorizonOfflineApp {
                         };
                         let row = SplitRow::new(ui, 30.0, right_w);
                         row.left(ui, |ui, left_w| {
-                            left_label(ui, label_w, RichText::new("Horizon engines").size(12.5).color(TEXT_SECONDARY));
+                            left_label(ui, label_w, RichText::new("Horizon engines").size(12.5).color(theme::active().ink_secondary));
                             if !narrow_maint {
                                 left_label(
                                     ui,
                                     (left_w - label_w - 10.0).max(60.0),
                                     RichText::new("Delete all downloaded & cached engine builds (keeps worlds, mods & skins)")
                                         .size(11.8)
-                                        .color(TEXT_TERTIARY),
+                                        .color(theme::active().ink_tertiary),
                                 );
                             }
                         });
@@ -3950,7 +5430,7 @@ impl HorizonOfflineApp {
                                 egui::Label::new(
                                     RichText::new("Delete all downloaded & cached engine builds (keeps worlds, mods & skins)")
                                         .size(11.5)
-                                        .color(TEXT_TERTIARY),
+                                        .color(theme::active().ink_tertiary),
                                 )
                                 .wrap(),
                             );
@@ -3990,7 +5470,7 @@ impl HorizonOfflineApp {
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     status_dot(ui, accent);
-                                    ui.add(egui::Label::new(RichText::new(msg).size(12.0).color(TEXT_PRIMARY)).wrap());
+                                    ui.add(egui::Label::new(RichText::new(msg).size(12.0).color(theme::active().ink_primary)).wrap());
                                 });
                             });
                     }
@@ -4006,23 +5486,93 @@ impl eframe::App for HorizonOfflineApp {
         if ctx.input(|i| i.viewport().minimized.unwrap_or(false)) {
             return;
         }
+        self.drain_ready_mod_icons(ctx);
         #[cfg(not(target_os = "macos"))]
         handle_frameless_resize(ctx);
 
+        // Drag-and-drop installer for .hmod, .hshader, and .zip packs
+        let dropped_paths: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .collect()
+        });
+        if !dropped_paths.is_empty() {
+            let game_dir = PathBuf::from(&self.settings.game_dir);
+            let mut mods_added = 0usize;
+            let mut packs_added = 0usize;
+            for src in dropped_paths {
+                let ext = src
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.to_ascii_lowercase());
+                match ext.as_deref() {
+                    Some("hmod") => {
+                        let mods_dir = game_dir.join("horizon-mods");
+                        let _ = std::fs::create_dir_all(&mods_dir);
+                        if let Some(name) = src.file_name()
+                            && std::fs::copy(&src, mods_dir.join(name)).is_ok()
+                        {
+                            mods_added += 1;
+                        }
+                    }
+                    Some("hshader") => {
+                        if import_shader_pack(&game_dir, &src).is_ok() {
+                            packs_added += 1;
+                        }
+                    }
+                    Some("zip") => {
+                        let ok = match (self.tab, self.pack_subtab) {
+                            (Tab::Packs, PackSubTab::Shaders) => import_shader_pack(&game_dir, &src).is_ok(),
+                            (Tab::Packs, PackSubTab::DataPacks) => self
+                                .worlds
+                                .iter()
+                                .find(|w| w.folder == self.selected_world)
+                                .is_some_and(|w| import_data_pack(&w.path, &src).is_ok()),
+                            _ => import_resource_pack(&game_dir, &src).is_ok(),
+                        };
+                        if ok {
+                            packs_added += 1;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if mods_added > 0 {
+                self.refresh_mods();
+                self.notify(format!("Added {mods_added} mod(s)"), GREEN);
+            }
+            if packs_added > 0 {
+                self.refresh_packs();
+                self.notify(format!("Added {packs_added} pack(s)"), GREEN);
+            }
+        }
+
         let want_logs = self.show_logs;
-        let (busy, status, progress, logs_snapshot, needs_refresh, prepared_dir, downloaded_java, installed_engine) = {
+        let (busy, status, progress, logs_snapshot, needs_refresh, catalog_refresh, catalog_toast, prepared_dir, downloaded_java, installed_engine) = {
             if let Ok(mut g) = self.shared.lock() {
                 let nr = std::mem::take(&mut g.needs_refresh);
+                let cr = std::mem::take(&mut g.catalog_needs_refresh);
+                let ct = if cr { g.catalog_notice.clone() } else { None };
                 let pd = g.last_prepared_dir.take();
                 let jh = g.last_java_home.take();
                 let ie = g.last_installed_engine.take();
                 let logs = if want_logs { g.logs.clone() } else { Vec::new() };
                 let status = if g.busy { g.status.clone() } else { String::new() };
-                (g.busy, status, g.progress, logs, nr, pd, jh, ie)
+                (g.busy, status, g.progress, logs, nr, cr, ct, pd, jh, ie)
             } else {
-                (false, String::new(), 0.0, Vec::new(), false, None, None, None)
+                (false, String::new(), 0.0, Vec::new(), false, false, None, None, None, None)
             }
         };
+
+        if catalog_refresh {
+            self.refresh_mods();
+            self.refresh_packs();
+            if let Some((msg, is_err)) = catalog_toast {
+                self.notify(msg, if is_err { RED } else { GREEN });
+            }
+        }
 
         let mut env_dirty = false;
         if let Some(dir) = prepared_dir {
@@ -4057,10 +5607,32 @@ impl eframe::App for HorizonOfflineApp {
         #[cfg(not(target_os = "macos"))]
         let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
 
+        // ── 0. Resolve Active Theme Tokens & Paint Separated Backdrop Sibling Layer ──
+        let theme_key = (
+            Appearance::Dark,
+            self.settings.ui_style,
+            self.settings.reduced_motion,
+        );
+        let tokens = ThemeTokens::resolve(Appearance::Dark, theme_key.1, theme_key.2);
+        theme::set_active(tokens);
+        if theme_key != self.last_theme_key {
+            self.last_theme_key = theme_key;
+            apply_theme_visuals(ctx, tokens);
+        }
+        self.backdrop.paint(
+            ctx,
+            BackdropSpec {
+                tokens,
+                dimmed: self.tab != Tab::Play,
+                rain: self.settings.ambient_rain,
+            },
+        );
+
         // Keyboard shortcuts for snappy tab switching (Cmd on macOS, Ctrl on Windows/Linux)
         if !ctx.wants_keyboard_input() {
             let mut key_tab = None;
             let mut toggle_logs = false;
+            let mut toggle_style = false;
             ctx.input(|i| {
                 if i.modifiers.command {
                     if i.key_pressed(egui::Key::Num1) {
@@ -4073,10 +5645,12 @@ impl eframe::App for HorizonOfflineApp {
                         key_tab = Some(Tab::Packs);
                     } else if i.key_pressed(egui::Key::Num5) {
                         key_tab = Some(Tab::Mods);
-                    } else if i.key_pressed(egui::Key::Num6) {
+                    } else if i.key_pressed(egui::Key::Num6) || i.key_pressed(egui::Key::Comma) {
                         key_tab = Some(Tab::Settings);
                     } else if i.key_pressed(egui::Key::L) {
                         toggle_logs = true;
+                    } else if i.key_pressed(egui::Key::B) {
+                        toggle_style = true;
                     }
                 }
             });
@@ -4086,18 +5660,29 @@ impl eframe::App for HorizonOfflineApp {
             if toggle_logs {
                 self.show_logs = !self.show_logs;
             }
+            if toggle_style {
+                self.settings.ui_style = match self.settings.ui_style {
+                    UiStyle::Glass => UiStyle::Blocks,
+                    UiStyle::Blocks => UiStyle::Glass,
+                };
+                self.save_current_settings();
+            }
         }
 
-        // ── 1. Clean Integrated Top Bar (44px, draggable, zero idle clutter) ──
+        // ── 1. Clean Integrated Top Bar (44px, genuine Gaussian-blurred Glass or solid Blocks) ──
         egui::TopBottomPanel::top("header_bar")
             .exact_height(44.0)
             .frame(
                 egui::Frame::new()
-                    .fill(CHROME)
+                    .fill(if tokens.is_glass() { Color32::TRANSPARENT } else { tokens.chrome_bg })
                     .stroke(Stroke::NONE)
                     .inner_margin(Margin::symmetric(14, 0)),
             )
             .show(ctx, |ui| {
+                if tokens.is_glass() {
+                    let full = ui.max_rect().expand2(Vec2::new(14.0, 0.0));
+                    backdrop::paint_frosted_rect(ui.painter(), full, 0.0, tokens.chrome_bg, Color32::TRANSPARENT, false);
+                }
                 ui.horizontal_centered(|ui| {
                     if let Some(tex) = &self.logo {
                         ui.add(
@@ -4105,11 +5690,11 @@ impl eframe::App for HorizonOfflineApp {
                                 .corner_radius(CornerRadius::same(5)),
                         );
                     }
-                    ui.label(RichText::new("Horizon").size(14.0).strong().color(TEXT_PRIMARY));
+                    ui.label(RichText::new(tr("Horizon")).size(14.0).strong().color(tokens.ink_primary));
                     ui.label(
                         RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
-                            .size(11.0)
-                            .color(TEXT_TERTIARY),
+                            .font(theme::mono_font(10.8))
+                            .color(tokens.ink_tertiary),
                     );
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -4127,6 +5712,30 @@ impl eframe::App for HorizonOfflineApp {
                             }
                         }
 
+                        // Quick Style switcher right in the header bar (Glass / Blocks)
+                        let style_lbl = match self.settings.ui_style {
+                            UiStyle::Glass => tr("Glass"),
+                            UiStyle::Blocks => tr("Blocks"),
+                        };
+                        if ios_button(
+                            ui,
+                            &mut self.springs,
+                            "hdr_style_toggle",
+                            style_lbl,
+                            ButtonTone::Chip,
+                            Vec2::new(66.0, 24.0),
+                            true,
+                        )
+                        .on_hover_text(tr("Switch visual style (Glass / Blocks · Ctrl+B)"))
+                        .clicked()
+                        {
+                            self.settings.ui_style = match self.settings.ui_style {
+                                UiStyle::Glass => UiStyle::Blocks,
+                                UiStyle::Blocks => UiStyle::Glass,
+                            };
+                            self.save_current_settings();
+                        }
+
                         if busy {
                             let (sep_r, _) = ui.allocate_exact_size(Vec2::new(10.0, 16.0), Sense::hover());
                             ui.painter().line_segment(
@@ -4140,7 +5749,7 @@ impl eframe::App for HorizonOfflineApp {
                                 status.clone()
                             };
                             let pill_resp = egui::Frame::new()
-                                .fill(PILL_BG)
+                                .fill(tokens.pill_bg)
                                 .stroke(Stroke::NONE)
                                 .corner_radius(CornerRadius::same(99))
                                 .inner_margin(Margin::symmetric(10, 3))
@@ -4149,7 +5758,7 @@ impl eframe::App for HorizonOfflineApp {
                                         ui.spacing_mut().item_spacing.x = 6.0;
                                         let (sr, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
                                         paint_spinner(ui, sr.center(), 4.5, ACCENT);
-                                        ui.label(RichText::new(short_status).size(11.5).color(TEXT_SECONDARY));
+                                        ui.label(RichText::new(short_status).size(11.5).color(theme::active().ink_secondary));
                                     });
                                 })
                                 .response
@@ -4178,7 +5787,7 @@ impl eframe::App for HorizonOfflineApp {
                 let r = ui.max_rect();
                 ui.painter().line_segment(
                     [Pos2::new(r.left() - 14.0, r.bottom()), Pos2::new(r.right() + 14.0, r.bottom())],
-                    Stroke::new(1.0_f32, HAIRLINE),
+                    Stroke::new(1.0_f32, tokens.hairline),
                 );
             });
 
@@ -4199,11 +5808,23 @@ impl eframe::App for HorizonOfflineApp {
             .exact_width(rail_w)
             .frame(
                 egui::Frame::new()
-                    .fill(CHROME)
+                    .fill(if tokens.is_glass() { Color32::TRANSPARENT } else { tokens.chrome_bg })
                     .stroke(Stroke::NONE)
                     .inner_margin(Margin::symmetric(8, 12)),
             )
             .show(ctx, |ui| {
+                let rail_full = ui.max_rect();
+                if tokens.is_glass() {
+                    let full = rail_full.expand2(Vec2::new(8.0, 12.0));
+                    backdrop::paint_frosted_rect(ui.painter(), full, 0.0, tokens.chrome_bg, Color32::TRANSPARENT, false);
+                }
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(rail_full.right() + 8.0, rail_full.top() - 12.0),
+                        Pos2::new(rail_full.right() + 8.0, rail_full.bottom() + 12.0),
+                    ],
+                    Stroke::new(1.0_f32, tokens.hairline),
+                );
                 let item_w = rail_w - 16.0;
                 let item_h = 36.0_f32;
                 let gap = 5.0_f32;
@@ -4230,8 +5851,8 @@ impl eframe::App for HorizonOfflineApp {
                     let painter = ui.painter();
                     painter.rect_filled(
                         pill_r,
-                        CornerRadius::same(10),
-                        blend_over(CHROME, ACCENT, 0.16 * pill_alpha),
+                        tokens.control_radius(),
+                        with_alpha(tokens.accent, (46.0 * pill_alpha).round() as u8),
                     );
                     // Subtle gliding left accent indicator bar
                     let bar_r = Rect::from_min_size(
@@ -4241,7 +5862,7 @@ impl eframe::App for HorizonOfflineApp {
                     painter.rect_filled(
                         bar_r,
                         CornerRadius::same(2),
-                        blend_over(CHROME, ACCENT, pill_alpha),
+                        with_alpha(tokens.accent, (255.0 * pill_alpha).round() as u8),
                     );
                 }
 
@@ -4304,7 +5925,7 @@ impl eframe::App for HorizonOfflineApp {
                         ui.painter().rect_filled(
                             set_r,
                             CornerRadius::same(10),
-                            blend_over(CHROME, ACCENT, 0.16 * set_mix),
+                            with_alpha(tokens.accent, (46.0 * set_mix).round() as u8),
                         );
                         let bar_r = Rect::from_min_size(
                             Pos2::new(set_r.left() + 1.5, set_r.center().y - 8.5),
@@ -4313,7 +5934,7 @@ impl eframe::App for HorizonOfflineApp {
                         ui.painter().rect_filled(
                             bar_r,
                             CornerRadius::same(2),
-                            blend_over(CHROME, ACCENT, set_mix),
+                            with_alpha(tokens.accent, (255.0 * set_mix).round() as u8),
                         );
                     }
                     let set_resp = paint_sidebar_item(
@@ -4335,7 +5956,11 @@ impl eframe::App for HorizonOfflineApp {
 
                     let (log_r, _) = ui.allocate_exact_size(Vec2::new(item_w, item_h), Sense::hover());
                     if self.show_logs {
-                        ui.painter().rect_filled(log_r, CornerRadius::same(10), CONTROL_HOVER);
+                        ui.painter().rect_filled(
+                            log_r,
+                            tokens.control_radius(),
+                            with_alpha(tokens.accent, 42),
+                        );
                     }
                     let log_resp = paint_sidebar_item(
                         ui,
@@ -4383,16 +6008,20 @@ impl eframe::App for HorizonOfflineApp {
                 .exact_height(drawer_h)
                 .frame(
                     egui::Frame::new()
-                        .fill(CHROME)
+                        .fill(if tokens.is_glass() { Color32::TRANSPARENT } else { tokens.chrome_bg })
                         .stroke(Stroke::NONE)
                         .inner_margin(Margin::symmetric(14, 5)),
                 )
                 .show(ctx, |ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
                     let top_r = ui.max_rect();
+                    if tokens.is_glass() {
+                        let full = top_r.expand2(Vec2::new(14.0, 5.0));
+                        backdrop::paint_frosted_rect(ui.painter(), full, 0.0, tokens.chrome_bg, Color32::TRANSPARENT, false);
+                    }
                     ui.painter().line_segment(
                         [Pos2::new(top_r.left() - 14.0, top_r.top() - 5.0), Pos2::new(top_r.right() + 14.0, top_r.top() - 5.0)],
-                        Stroke::new(1.0_f32, HAIRLINE),
+                        Stroke::new(1.0_f32, tokens.hairline),
                     );
 
                     let show_clear = self.show_logs && !logs_snapshot.is_empty();
@@ -4431,9 +6060,9 @@ impl eframe::App for HorizonOfflineApp {
                     if drawer_h > 44.0 && remaining > 18.0 {
                         let inner_h = (remaining - 8.0).max(12.0);
                         egui::Frame::new()
-                            .fill(Color32::from_rgb(9, 13, 24))
-                            .stroke(Stroke::new(1.0_f32, HAIRLINE))
-                            .corner_radius(CornerRadius::same(7))
+                            .fill(tokens.input_bg)
+                            .stroke(Stroke::new(1.0_f32, tokens.hairline))
+                            .corner_radius(tokens.control_radius())
                             .inner_margin(Margin::symmetric(8, 4))
                             .show(ui, |ui| {
                                 egui::ScrollArea::vertical()
@@ -4448,7 +6077,7 @@ impl eframe::App for HorizonOfflineApp {
                                                 RichText::new("No console activity yet.")
                                                     .monospace()
                                                     .size(10.5)
-                                                    .color(TEXT_TERTIARY),
+                                                    .color(theme::active().ink_tertiary),
                                             );
                                         } else {
                                             for line in &logs_snapshot {
@@ -4478,12 +6107,21 @@ impl eframe::App for HorizonOfflineApp {
                 });
         }
 
-        // ── 4. Main Midnight Navy Canvas (responsive container + crisp <160ms tab glide) ──
+        // ── 4. Foreground Content Shell (transparent over Glass backdrop, solid in Blocks) ──
         let tab_enter = self.springs.animate(ctx, Id::new("tab_enter_t"), 1.0, 1.0, 0.15);
-        let enter_offset = ((1.0 - tab_enter).max(0.0) * 7.0).round();
+        let enter_offset = if tokens.reduced_motion {
+            0.0
+        } else {
+            ((1.0 - tab_enter).max(0.0) * 7.0).round()
+        };
         let pad_x = if ctx.screen_rect().width() < 760.0 { 16 } else { 24 };
+        let central_fill = if tokens.is_glass() {
+            Color32::TRANSPARENT
+        } else {
+            tokens.page_bg
+        };
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(CANVAS).inner_margin(Margin::symmetric(pad_x, 18)))
+            .frame(egui::Frame::new().fill(central_fill).inner_margin(Margin::symmetric(pad_x, 18)))
             .show(ctx, |ui| {
                 responsive_container(ui, 1020.0, |ui| {
                     if enter_offset > 0.2 {
@@ -4535,23 +6173,23 @@ fn toggle_setting_row(
     if narrow {
         let row = SplitRow::new(ui, 24.0, 46.0);
         row.left(ui, |ui, _| {
-            ui.label(RichText::new(title).size(12.5).color(TEXT_SECONDARY));
+            ui.label(RichText::new(title).size(12.5).color(theme::active().ink_secondary));
         });
         row.right(ui, |ui| {
             changed = ios_toggle(ui, springs, id_salt, value);
         });
         if !hint.is_empty() {
-            ui.add(egui::Label::new(RichText::new(hint).size(11.3).color(TEXT_TERTIARY)).wrap());
+            ui.add(egui::Label::new(RichText::new(hint).size(11.3).color(theme::active().ink_tertiary)).wrap());
         }
     } else {
         let row = SplitRow::new(ui, 26.0, 48.0);
         row.left(ui, |ui, left_w| {
-            left_label(ui, label_w, RichText::new(title).size(12.5).color(TEXT_SECONDARY));
+            left_label(ui, label_w, RichText::new(title).size(12.5).color(theme::active().ink_secondary));
             if !hint.is_empty() {
                 left_label(
                     ui,
                     (left_w - label_w - 10.0).max(60.0),
-                    RichText::new(hint).size(11.5).color(TEXT_TERTIARY),
+                    RichText::new(hint).size(11.5).color(theme::active().ink_tertiary),
                 );
             }
         });
@@ -4585,7 +6223,7 @@ fn env_row(
     row.left(ui, |ui, left_w| {
         let dot_col = if ok { GREEN } else { AMBER };
         status_dot(ui, dot_col);
-        left_label(ui, 114.0, RichText::new(title).size(12.5).strong().color(TEXT_PRIMARY));
+        left_label(ui, 114.0, RichText::new(title).size(12.5).strong().color(theme::active().ink_primary));
         if !narrow {
             let path_w = (left_w - 134.0).max(40.0);
             let max_chars = ((path_w / 6.7) as usize).clamp(16, 66);
@@ -4594,7 +6232,7 @@ fn env_row(
                 Vec2::new(path_w, 22.0),
                 Layout::left_to_right(Align::Center),
                 |ui| {
-                    ui.add(egui::Label::new(RichText::new(shown).size(12.0).color(TEXT_SECONDARY)).truncate())
+                    ui.add(egui::Label::new(RichText::new(shown).size(12.0).color(theme::active().ink_secondary)).truncate())
                         .on_hover_text(detail);
                 },
             );
@@ -4622,7 +6260,7 @@ fn env_row(
         let shown = compact_path(detail, max_chars);
         ui.horizontal(|ui| {
             ui.add_space(18.0);
-            ui.add(egui::Label::new(RichText::new(shown).size(11.3).color(TEXT_SECONDARY)).truncate())
+            ui.add(egui::Label::new(RichText::new(shown).size(11.3).color(theme::active().ink_secondary)).truncate())
                 .on_hover_text(detail);
         });
     }
@@ -4641,7 +6279,7 @@ fn folder_setting_row(
     let narrow = ui.available_width() < 520.0;
     let right_w = ROW_CHIP_SIZE.x * 2.0 + 14.0;
     if narrow {
-        ui.label(RichText::new(label).size(12.0).color(TEXT_SECONDARY));
+        ui.label(RichText::new(label).size(12.0).color(theme::active().ink_secondary));
         ui.add_space(3.0);
         let row = SplitRow::new(ui, 30.0, right_w);
         row.left(ui, |ui, left_w| {
@@ -4672,7 +6310,7 @@ fn folder_setting_row(
     } else {
         let row = SplitRow::new(ui, 30.0, right_w);
         row.left(ui, |ui, left_w| {
-            left_label(ui, label_w, RichText::new(label).size(12.5).color(TEXT_SECONDARY));
+            left_label(ui, label_w, RichText::new(label).size(12.5).color(theme::active().ink_secondary));
             let input_w = (left_w - label_w - 10.0).max(80.0);
             ui.add(
                 egui::TextEdit::singleline(value)
@@ -4712,7 +6350,7 @@ fn text_setting_row(
 ) {
     ui.add_space(5.0);
     if ui.available_width() < 460.0 {
-        ui.label(RichText::new(label).size(12.0).color(TEXT_SECONDARY));
+        ui.label(RichText::new(label).size(12.0).color(theme::active().ink_secondary));
         ui.add_space(3.0);
         let input_w = fixed_w
             .map(|w| w.min((ui.available_width() - 8.0).max(80.0)))
@@ -4729,7 +6367,7 @@ fn text_setting_row(
             30.0,
             0.0,
             |ui, left_w| {
-                left_label(ui, label_w, RichText::new(label).size(12.5).color(TEXT_SECONDARY));
+                left_label(ui, label_w, RichText::new(label).size(12.5).color(theme::active().ink_secondary));
                 let input_w = fixed_w
                     .map(|w| w.min((left_w - label_w - 10.0).max(80.0)))
                     .unwrap_or_else(|| (left_w - label_w - 10.0).max(80.0));

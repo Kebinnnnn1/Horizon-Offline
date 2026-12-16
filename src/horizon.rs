@@ -219,7 +219,11 @@ pub struct ModInfo {
     pub mod_id: String,
     pub name: String,
     pub version: String,
+    pub description: String,
+    pub side: String,
     pub kind: String,
+    pub file_name: String,
+    pub size_bytes: u64,
     pub path: PathBuf,
     pub enabled: bool,
 }
@@ -242,6 +246,29 @@ pub struct ShaderPackInfo {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResourcePackInfo {
     pub file: String,
+    pub kind: String,
+    pub description: String,
+    pub has_mcmeta: bool,
+    pub size_bytes: u64,
+    pub path: PathBuf,
+    pub enabled: bool,
+    /// 0 = highest priority among enabled packs (last in Minecraft's `resourcePacks` list).
+    pub priority: Option<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorldSaveInfo {
+    pub folder: String,
+    pub path: PathBuf,
+    pub datapack_count: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DataPackInfo {
+    pub file: String,
+    pub display_name: String,
+    pub description: String,
+    pub has_mcmeta: bool,
     pub kind: String,
     pub size_bytes: u64,
     pub path: PathBuf,
@@ -302,6 +329,14 @@ pub struct LauncherSettings {
     pub minimize_on_launch: bool,
     /// `horizon-client` path of the last engine build picked in the version picker.
     pub selected_engine: String,
+    #[serde(default)]
+    pub appearance: crate::theme::Appearance,
+    #[serde(default)]
+    pub ui_style: crate::theme::UiStyle,
+    #[serde(default)]
+    pub ambient_rain: bool,
+    #[serde(default)]
+    pub reduced_motion: bool,
 }
 
 impl Default for LauncherSettings {
@@ -330,6 +365,10 @@ impl Default for LauncherSettings {
             disable_hdr: true,
             minimize_on_launch: true,
             selected_engine: String::new(),
+            appearance: crate::theme::Appearance::Dark,
+            ui_style: crate::theme::UiStyle::Glass,
+            ambient_rain: false,
+            reduced_motion: false,
         }
     }
 }
@@ -741,29 +780,80 @@ pub fn read_enabled_resource_packs(game_dir: &Path) -> Vec<String> {
     Vec::new()
 }
 
-/// Toggles `"file/<pack_file>"` in `<game_dir>/options.txt`'s `resourcePacks:[...]` JSON array
-/// (keeping `"vanilla"` and preserving every other option line untouched).
-pub fn set_resource_pack_enabled(
-    game_dir: &Path,
-    pack_file: &str,
-    enabled: bool,
-) -> Result<(), String> {
+fn strip_mc_formatting(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '§' {
+            let _ = chars.next();
+            continue;
+        }
+        if c == '\r' || c == '\n' {
+            out.push(' ');
+        } else {
+            out.push(c);
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn extract_mcmeta_description(raw: &str) -> String {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw.trim_start_matches('\u{feff}')) else {
+        return String::new();
+    };
+    let Some(desc) = val.get("pack").and_then(|p| p.get("description")) else {
+        return String::new();
+    };
+    fn flatten(v: &serde_json::Value, out: &mut String) {
+        match v {
+            serde_json::Value::String(s) => out.push_str(s),
+            serde_json::Value::Array(arr) => {
+                for item in arr {
+                    flatten(item, out);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                if let Some(t) = map.get("text").and_then(|x| x.as_str()) {
+                    out.push_str(t);
+                }
+                if let Some(extra) = map.get("extra") {
+                    flatten(extra, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut buf = String::new();
+    flatten(desc, &mut buf);
+    strip_mc_formatting(&buf)
+}
+
+fn read_pack_mcmeta(path: &Path) -> (bool, String) {
+    if path.is_dir() {
+        let mcmeta = path.join("pack.mcmeta");
+        if let Ok(raw) = fs::read_to_string(&mcmeta) {
+            return (true, extract_mcmeta_description(&raw));
+        }
+        return (false, String::new());
+    }
+    if let Ok(file) = File::open(path)
+        && let Ok(mut archive) = zip::ZipArchive::new(file)
+        && let Ok(mut entry) = archive.by_name("pack.mcmeta")
+    {
+        let mut raw = String::new();
+        if entry.read_to_string(&mut raw).is_ok() {
+            return (true, extract_mcmeta_description(&raw));
+        }
+        return (true, String::new());
+    }
+    (false, String::new())
+}
+
+fn write_enabled_resource_packs(game_dir: &Path, packs: &[String]) -> Result<(), String> {
     fs::create_dir_all(game_dir).map_err(|e| format!("mkdir {}: {e}", game_dir.display()))?;
     let path = game_dir.join("options.txt");
     let existing = fs::read_to_string(&path).unwrap_or_default();
-    let mut packs = read_enabled_resource_packs(game_dir);
-    let token = format!("file/{pack_file}");
-    if enabled {
-        if packs.is_empty() {
-            packs.push("vanilla".to_owned());
-        }
-        if !packs.iter().any(|p| p == &token) {
-            packs.push(token);
-        }
-    } else {
-        packs.retain(|p| p != &token);
-    }
-    let encoded = serde_json::to_string(&packs).map_err(|e| e.to_string())?;
+    let encoded = serde_json::to_string(packs).map_err(|e| e.to_string())?;
     let new_line = format!("resourcePacks:{encoded}");
 
     let mut found = false;
@@ -785,12 +875,58 @@ pub fn set_resource_pack_enabled(
         .map_err(|e| format!("write {}: {e}", path.display()))
 }
 
+/// Toggles `"file/<pack_file>"` in `<game_dir>/options.txt`'s `resourcePacks:[...]` JSON array
+/// (keeping `"vanilla"` and preserving every other option line untouched).
+pub fn set_resource_pack_enabled(
+    game_dir: &Path,
+    pack_file: &str,
+    enabled: bool,
+) -> Result<(), String> {
+    let mut packs = read_enabled_resource_packs(game_dir);
+    let token = format!("file/{pack_file}");
+    if enabled {
+        if packs.is_empty() {
+            packs.push("vanilla".to_owned());
+        }
+        if !packs.iter().any(|p| p == &token) {
+            packs.push(token);
+        }
+    } else {
+        packs.retain(|p| p != &token);
+    }
+    write_enabled_resource_packs(game_dir, &packs)
+}
+
+/// Moves an enabled resource pack up (higher priority = later in Minecraft's `resourcePacks` list)
+/// or down (lower priority = earlier in the list, while staying above `"vanilla"`).
+pub fn move_resource_pack(game_dir: &Path, pack_file: &str, move_up: bool) -> Result<(), String> {
+    let mut packs = read_enabled_resource_packs(game_dir);
+    let token = format!("file/{pack_file}");
+    let Some(idx) = packs.iter().position(|p| p == &token) else {
+        return Ok(());
+    };
+    if move_up {
+        if idx + 1 < packs.len() {
+            packs.swap(idx, idx + 1);
+            write_enabled_resource_packs(game_dir, &packs)?;
+        }
+    } else if idx > 0 && packs[idx - 1] != "vanilla" {
+        packs.swap(idx, idx - 1);
+        write_enabled_resource_packs(game_dir, &packs)?;
+    }
+    Ok(())
+}
+
 pub fn scan_resource_packs(game_dir: &Path) -> Vec<ResourcePackInfo> {
     let dir = game_dir.join("resourcepacks");
     let Ok(rd) = fs::read_dir(&dir) else {
         return Vec::new();
     };
     let enabled_list = read_enabled_resource_packs(game_dir);
+    let enabled_files: Vec<&str> = enabled_list
+        .iter()
+        .filter_map(|p| p.strip_prefix("file/"))
+        .collect();
     let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
     entries.sort();
 
@@ -815,16 +951,27 @@ pub fn scan_resource_packs(game_dir: &Path) -> Vec<ResourcePackInfo> {
             continue;
         };
         let size_bytes = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        let token = format!("file/{file}");
-        let enabled = enabled_list.iter().any(|p| p == &token);
+        let (has_mcmeta, description) = read_pack_mcmeta(&path);
+        let enabled_pos = enabled_files.iter().position(|p| *p == file.as_str());
+        let priority = enabled_pos.map(|pos| enabled_files.len().saturating_sub(1 + pos));
         out.push(ResourcePackInfo {
             file,
             kind: kind.to_owned(),
+            description,
+            has_mcmeta,
             size_bytes,
             path,
-            enabled,
+            enabled: priority.is_some(),
+            priority,
         });
     }
+    // Enabled packs first (highest priority = 0 at the top), then disabled alphabetically.
+    out.sort_by(|a, b| match (a.priority, b.priority) {
+        (Some(pa), Some(pb)) => pa.cmp(&pb),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => a.file.to_ascii_lowercase().cmp(&b.file.to_ascii_lowercase()),
+    });
     out
 }
 
@@ -837,6 +984,127 @@ pub fn import_resource_pack(game_dir: &Path, src: &Path) -> Result<PathBuf, Stri
     let dst = dir.join(name);
     fs::copy(src, &dst).map_err(|e| format!("copy resource pack: {e}"))?;
     Ok(dst)
+}
+
+// ── World Saves & Data Packs (`saves/<world>/datapacks/`) ───────────────────
+
+pub fn scan_worlds(game_dir: &Path) -> Vec<WorldSaveInfo> {
+    let saves_dir = game_dir.join("saves");
+    let Ok(rd) = fs::read_dir(&saves_dir) else {
+        return Vec::new();
+    };
+    let mut worlds = Vec::new();
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(folder) = path.file_name().and_then(|s| s.to_str()).map(str::to_owned) else {
+            continue;
+        };
+        if folder.starts_with('.') {
+            continue;
+        }
+        if !path.join("level.dat").is_file() && !path.join("datapacks").is_dir() {
+            continue;
+        }
+        let datapack_count = scan_data_packs(&path).len();
+        worlds.push(WorldSaveInfo {
+            folder,
+            path,
+            datapack_count,
+        });
+    }
+    worlds.sort_by(|a, b| a.folder.to_ascii_lowercase().cmp(&b.folder.to_ascii_lowercase()));
+    worlds
+}
+
+pub fn scan_data_packs(world_dir: &Path) -> Vec<DataPackInfo> {
+    let dir = world_dir.join("datapacks");
+    let Ok(rd) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+    entries.sort();
+
+    let mut out = Vec::new();
+    for path in entries {
+        let Some(file) = path.file_name().and_then(|s| s.to_str()).map(str::to_owned) else {
+            continue;
+        };
+        if file.starts_with('.') {
+            continue;
+        }
+        let lower = file.to_ascii_lowercase();
+        let (enabled, kind, display_name) = if path.is_file() && lower.ends_with(".zip") {
+            (true, "zip", file[..file.len() - 4].to_owned())
+        } else if path.is_file() && lower.ends_with(".zip.disabled") {
+            (false, "zip", file[..file.len() - 13].to_owned())
+        } else if path.is_dir() && lower.ends_with(".disabled") && path.join("pack.mcmeta").is_file() {
+            (false, "folder", file[..file.len() - 9].to_owned())
+        } else if path.is_dir() && path.join("pack.mcmeta").is_file() {
+            (true, "folder", file.clone())
+        } else {
+            continue;
+        };
+        let size_bytes = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let (has_mcmeta, description) = read_pack_mcmeta(&path);
+        out.push(DataPackInfo {
+            file,
+            display_name,
+            description,
+            has_mcmeta,
+            kind: kind.to_owned(),
+            size_bytes,
+            path,
+            enabled,
+        });
+    }
+    out.sort_by(|a, b| {
+        b.enabled
+            .cmp(&a.enabled)
+            .then_with(|| a.display_name.to_ascii_lowercase().cmp(&b.display_name.to_ascii_lowercase()))
+    });
+    out
+}
+
+pub fn set_data_pack_enabled(pack: &DataPackInfo, enabled: bool) -> Result<PathBuf, String> {
+    if pack.enabled == enabled {
+        return Ok(pack.path.clone());
+    }
+    let Some(parent) = pack.path.parent() else {
+        return Err("Data pack path has no parent directory.".to_owned());
+    };
+    let target_name = if enabled {
+        pack.file
+            .strip_suffix(".disabled")
+            .unwrap_or(&pack.file)
+            .to_owned()
+    } else {
+        format!("{}.disabled", pack.file)
+    };
+    let dst = parent.join(target_name);
+    fs::rename(&pack.path, &dst).map_err(|e| format!("toggle data pack: {e}"))?;
+    Ok(dst)
+}
+
+pub fn import_data_pack(world_dir: &Path, src: &Path) -> Result<PathBuf, String> {
+    let dir = world_dir.join("datapacks");
+    fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+    let name = src
+        .file_name()
+        .ok_or_else(|| "Selected data pack has no name.".to_owned())?;
+    let dst = dir.join(name);
+    fs::copy(src, &dst).map_err(|e| format!("copy data pack: {e}"))?;
+    Ok(dst)
+}
+
+pub fn delete_data_pack(pack: &DataPackInfo) -> Result<(), String> {
+    if pack.path.is_dir() {
+        fs::remove_dir_all(&pack.path).map_err(|e| format!("delete data pack: {e}"))
+    } else {
+        fs::remove_file(&pack.path).map_err(|e| format!("delete data pack: {e}"))
+    }
 }
 
 pub fn format_size_short(bytes: u64) -> String {
@@ -1938,7 +2206,7 @@ pub fn write_mods_txt(
     .map_err(|e| format!("write horizon-mods.txt: {e}"))
 }
 
-pub fn inspect_hmod(path: &Path) -> Option<(String, String, String, String)> {
+pub fn inspect_hmod_details(path: &Path) -> Option<(String, String, String, String, String, String)> {
     let (raw_toml, has_wasm) = if path.is_file()
         && path
             .extension()
@@ -1981,6 +2249,18 @@ pub fn inspect_hmod(path: &Path) -> Option<(String, String, String, String)> {
         .and_then(toml::Value::as_str)
         .unwrap_or("0.0.0")
         .to_owned();
+    let description = parsed
+        .get("description")
+        .and_then(toml::Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    let side = parsed
+        .get("side")
+        .and_then(toml::Value::as_str)
+        .unwrap_or("both")
+        .trim()
+        .to_owned();
     let kind = if parsed.get("native").is_some() {
         "native"
     } else if has_wasm {
@@ -1988,7 +2268,45 @@ pub fn inspect_hmod(path: &Path) -> Option<(String, String, String, String)> {
     } else {
         "content"
     };
-    Some((id, name, version, kind.to_owned()))
+    Some((id, name, version, kind.to_owned(), description, side))
+}
+
+pub fn inspect_hmod(path: &Path) -> Option<(String, String, String, String)> {
+    let (id, name, version, kind, _, _) = inspect_hmod_details(path)?;
+    Some((id, name, version, kind))
+}
+
+/// Extracts `icon.png` (or `assets/<mod_id>/icon.png`) bytes from an installed `.hmod` archive or directory.
+pub fn extract_hmod_icon_png(path: &Path, mod_id: &str) -> Option<Vec<u8>> {
+    let candidates = [
+        "icon.png".to_owned(),
+        format!("assets/{mod_id}/icon.png"),
+        "pack.png".to_owned(),
+    ];
+    if path.is_file() {
+        let file = File::open(path).ok()?;
+        let mut archive = zip::ZipArchive::new(file).ok()?;
+        for cand in &candidates {
+            if let Ok(mut entry) = archive.by_name(cand) {
+                let mut buf = Vec::new();
+                if entry.read_to_end(&mut buf).is_ok() && !buf.is_empty() {
+                    return Some(buf);
+                }
+            }
+        }
+        None
+    } else if path.is_dir() {
+        for cand in &candidates {
+            if let Ok(buf) = fs::read(path.join(cand))
+                && !buf.is_empty()
+            {
+                return Some(buf);
+            }
+        }
+        None
+    } else {
+        None
+    }
 }
 
 pub fn scan_installed_mods(game_dir: &Path) -> Vec<ModInfo> {
@@ -2009,13 +2327,23 @@ pub fn scan_installed_mods(game_dir: &Path) -> Vec<ModInfo> {
             {
                 continue;
             }
-            if let Some((mod_id, name, version, kind)) = inspect_hmod(&entry) {
+            if let Some((mod_id, name, version, kind, description, side)) = inspect_hmod_details(&entry) {
                 let enabled = states.get(&mod_id).copied().unwrap_or(false);
+                let file_name = entry
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_owned();
+                let size_bytes = fs::metadata(&entry).map(|m| m.len()).unwrap_or(0);
                 mods.push(ModInfo {
                     mod_id,
                     name,
                     version,
+                    description,
+                    side,
                     kind,
+                    file_name,
+                    size_bytes,
                     path: entry,
                     enabled,
                 });
@@ -2029,6 +2357,26 @@ pub fn set_mod_enabled(game_dir: &Path, mod_id: &str, enabled: bool) -> Result<(
     let (mut states, others) = read_mods_txt(game_dir);
     states.insert(mod_id.to_owned(), enabled);
     write_mods_txt(game_dir, &states, &others)
+}
+
+pub fn set_all_mods_enabled(game_dir: &Path, mods: &[ModInfo], enabled: bool) -> Result<(), String> {
+    let (mut states, others) = read_mods_txt(game_dir);
+    for m in mods {
+        states.insert(m.mod_id.clone(), enabled);
+    }
+    write_mods_txt(game_dir, &states, &others)
+}
+
+pub fn delete_mod(game_dir: &Path, m: &ModInfo) -> Result<(), String> {
+    if m.path.is_dir() {
+        fs::remove_dir_all(&m.path).map_err(|e| format!("delete mod folder: {e}"))?;
+    } else if m.path.exists() {
+        fs::remove_file(&m.path).map_err(|e| format!("delete mod file: {e}"))?;
+    }
+    let (mut states, others) = read_mods_txt(game_dir);
+    states.remove(&m.mod_id);
+    let _ = write_mods_txt(game_dir, &states, &others);
+    Ok(())
 }
 
 pub fn sanitize_username(username: &str) -> String {
@@ -3109,6 +3457,57 @@ mod tests {
         assert!(!is_reparse_point(&dst));
         assert_eq!(fs::read(dst.join("root.txt")).unwrap(), b"hello");
         assert_eq!(fs::read(dst.join("nested").join("leaf.json")).unwrap(), b"{}");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resource_pack_priority_and_world_data_pack_roundtrip() {
+        let base = std::env::temp_dir().join(format!("horizon_offline_packs_dp_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let rp_dir = base.join("resourcepacks");
+        fs::create_dir_all(&rp_dir).unwrap();
+        fs::write(rp_dir.join("Alpha.zip"), b"not-a-zip").unwrap();
+        fs::write(rp_dir.join("Beta.zip"), b"not-a-zip").unwrap();
+
+        set_resource_pack_enabled(&base, "Alpha.zip", true).unwrap();
+        set_resource_pack_enabled(&base, "Beta.zip", true).unwrap();
+        let before = scan_resource_packs(&base);
+        assert_eq!(before[0].file, "Beta.zip");
+        assert_eq!(before[0].priority, Some(0));
+        assert_eq!(before[1].file, "Alpha.zip");
+        assert_eq!(before[1].priority, Some(1));
+
+        move_resource_pack(&base, "Alpha.zip", true).unwrap();
+        let after = scan_resource_packs(&base);
+        assert_eq!(after[0].file, "Alpha.zip");
+        assert_eq!(after[1].file, "Beta.zip");
+
+        let world_dir = base.join("saves").join("Survival");
+        let dp_dir = world_dir.join("datapacks");
+        fs::create_dir_all(dp_dir.join("MyPack")).unwrap();
+        fs::write(world_dir.join("level.dat"), b"x").unwrap();
+        fs::write(
+            dp_dir.join("MyPack").join("pack.mcmeta"),
+            r#"{"pack":{"pack_format":48,"description":"§aCustom §rGameplay"}}"#,
+        )
+        .unwrap();
+
+        let worlds = scan_worlds(&base);
+        assert_eq!(worlds.len(), 1);
+        assert_eq!(worlds[0].folder, "Survival");
+        let packs = scan_data_packs(&world_dir);
+        assert_eq!(packs.len(), 1);
+        assert!(packs[0].enabled);
+        assert_eq!(packs[0].description, "Custom Gameplay");
+
+        set_data_pack_enabled(&packs[0], false).unwrap();
+        let packs_off = scan_data_packs(&world_dir);
+        assert_eq!(packs_off.len(), 1);
+        assert!(!packs_off[0].enabled);
+
+        delete_data_pack(&packs_off[0]).unwrap();
+        assert!(scan_data_packs(&world_dir).is_empty());
 
         let _ = fs::remove_dir_all(&base);
     }
