@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use crate::horizon::{set_mod_enabled, set_resource_pack_enabled};
+use crate::horizon::{inspect_hmod_details, set_mod_enabled, set_resource_pack_enabled};
 
 const DIST_REGISTRY_URL: &str = "https://dl.playhorizon.dev/dist/registry.json";
 const DIRECT_INDEX_URLS: &[&str] = &[
@@ -60,6 +60,53 @@ impl CatalogKind {
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
+pub struct CatalogRevoked {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub sha256: Option<String>,
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CatalogCompatibility {
+    Compatible,
+    NeedsNativeBuild,
+    EarlierModSystem,
+    Revoked(String),
+    UnsupportedKind,
+}
+
+impl CatalogCompatibility {
+    pub fn is_installable(&self) -> bool {
+        matches!(self, Self::Compatible)
+    }
+
+    pub fn reason(&self) -> Option<String> {
+        match self {
+            Self::Compatible => None,
+            Self::NeedsNativeBuild => Some(
+                "Native mod — requires compiling a custom Horizon client with the Rust SDK; cannot run as a drop-in .hmod."
+                    .to_owned(),
+            ),
+            Self::EarlierModSystem => Some(
+                "Built for an earlier Horizon mod system / API — Horizon 26.4 refuses this mod at startup."
+                    .to_owned(),
+            ),
+            Self::Revoked(r) => Some(if r.is_empty() {
+                "Taken down from the Horizon mod registry.".to_owned()
+            } else {
+                format!("Taken down: {r}")
+            }),
+            Self::UnsupportedKind => {
+                Some("This project type is not supported for direct install.".to_owned())
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
 pub struct CatalogIndex {
     #[serde(default)]
     pub schema: u32,
@@ -67,6 +114,83 @@ pub struct CatalogIndex {
     pub generated: String,
     #[serde(default)]
     pub projects: Vec<CatalogProject>,
+    #[serde(default)]
+    pub revoked: Vec<CatalogRevoked>,
+}
+
+impl CatalogIndex {
+    pub fn revoked_reason(&self, project_id: &str, sha256: &str) -> Option<&str> {
+        self.revoked
+            .iter()
+            .find(|r| {
+                r.id == project_id
+                    && r.sha256
+                        .as_deref()
+                        .is_none_or(|h| h.eq_ignore_ascii_case(sha256))
+            })
+            .map(|r| r.reason.as_str())
+    }
+
+    /// Evaluates whether `project` has a version that actually works in Horizon `mc_version`
+    /// (filtering out uncompilable `native-mod` source bundles, revoked entries, and mods
+    /// targeting Horizon's earlier mod system / unknown capabilities).
+    pub fn compatibility<'a>(
+        &'a self,
+        project: &'a CatalogProject,
+        mc_version: &str,
+    ) -> (CatalogCompatibility, Option<&'a CatalogVersion>) {
+        let valid = |v: &&CatalogVersion| {
+            !v.file.url.trim().is_empty() && !v.file.name.trim().is_empty()
+        };
+        match project.parsed_kind() {
+            CatalogKind::NativeMod => (
+                CatalogCompatibility::NeedsNativeBuild,
+                project.best_version(mc_version),
+            ),
+            CatalogKind::Modpack | CatalogKind::Other => (
+                CatalogCompatibility::UnsupportedKind,
+                project.best_version(mc_version),
+            ),
+            CatalogKind::Mod => {
+                // Find the newest version compatible with Horizon 26.4 (API 0.2, known capabilities only).
+                let compatible = project.versions.iter().find(|v| {
+                    valid(v)
+                        && (mc_version.is_empty() || v.game.is_empty() || v.game == mc_version)
+                        && (v.api.is_empty() || v.api == "0.2")
+                        && v.capabilities
+                            .iter()
+                            .all(|c| c.eq_ignore_ascii_case("registries"))
+                        && self.revoked_reason(&project.id, &v.file.sha256).is_none()
+                });
+                if let Some(v) = compatible {
+                    return (CatalogCompatibility::Compatible, Some(v));
+                }
+                if let Some(v) = project.best_version(mc_version)
+                    && let Some(reason) = self.revoked_reason(&project.id, &v.file.sha256)
+                {
+                    return (CatalogCompatibility::Revoked(reason.to_owned()), Some(v));
+                }
+                (
+                    CatalogCompatibility::EarlierModSystem,
+                    project.best_version(mc_version),
+                )
+            }
+            CatalogKind::ResourcePack
+            | CatalogKind::Shader
+            | CatalogKind::ShaderPack
+            | CatalogKind::DataPack => {
+                if let Some(v) = project.best_version(mc_version) {
+                    if let Some(reason) = self.revoked_reason(&project.id, &v.file.sha256) {
+                        (CatalogCompatibility::Revoked(reason.to_owned()), Some(v))
+                    } else {
+                        (CatalogCompatibility::Compatible, Some(v))
+                    }
+                } else {
+                    (CatalogCompatibility::UnsupportedKind, None)
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -111,6 +235,8 @@ pub struct CatalogVersion {
     pub api: String,
     #[serde(default)]
     pub game: String,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
     #[serde(default)]
     pub file: CatalogFile,
 }
@@ -409,20 +535,59 @@ pub fn install_catalog_project(
     let file_name = sanitize_filename(&version.file.name)?;
     let kind = project.parsed_kind();
 
-    let dest_dir = match kind {
-        CatalogKind::Mod => game_dir.join("horizon-mods"),
-        CatalogKind::NativeMod => game_dir.join("horizon-native-mods"),
-        CatalogKind::ResourcePack => game_dir.join("resourcepacks"),
-        CatalogKind::Shader | CatalogKind::ShaderPack => game_dir.join("shaderpacks"),
+    let (dest_dir, install_name) = match kind {
+        CatalogKind::Mod => {
+            if !version.api.is_empty() && version.api != "0.2" {
+                return Err(format!(
+                    "{} targets Horizon mod API {} (this build requires API 0.2).",
+                    project.name, version.api
+                ));
+            }
+            if !version
+                .capabilities
+                .iter()
+                .all(|c| c.eq_ignore_ascii_case("registries"))
+            {
+                return Err(format!(
+                    "{} uses capabilities from an earlier Horizon mod system and cannot run on 26.4.",
+                    project.name
+                ));
+            }
+            // Match Horizon's canonical filename `<id>.hmod` so updates replace cleanly.
+            let canonical = if project.id.trim().is_empty() {
+                file_name.clone()
+            } else {
+                format!("{}.hmod", sanitize_filename(&project.id)?)
+            };
+            (game_dir.join("horizon-mods"), canonical)
+        }
+        CatalogKind::NativeMod => {
+            return Err(format!(
+                "{} is a Native Mod (Rust source). Native mods require compiling a custom Horizon client and cannot run as drop-in .hmod files.",
+                project.name
+            ));
+        }
+        CatalogKind::ResourcePack => (game_dir.join("resourcepacks"), file_name.clone()),
+        CatalogKind::Shader | CatalogKind::ShaderPack => {
+            (game_dir.join("shaderpacks"), file_name.clone())
+        }
         CatalogKind::DataPack => {
             let world = selected_world
                 .map(str::trim)
                 .filter(|w| !w.is_empty())
-                .ok_or_else(|| "Select a world in Data Packs first before installing a data pack.".to_owned())?;
-            game_dir.join("saves").join(world).join("datapacks")
+                .ok_or_else(|| {
+                    "Select a world in Data Packs first before installing a data pack.".to_owned()
+                })?;
+            (
+                game_dir.join("saves").join(world).join("datapacks"),
+                file_name.clone(),
+            )
         }
         CatalogKind::Modpack | CatalogKind::Other => {
-            return Err(format!("Project type '{}' is not supported for direct install.", project.kind));
+            return Err(format!(
+                "Project type '{}' is not supported for direct install.",
+                project.kind
+            ));
         }
     };
 
@@ -439,8 +604,8 @@ pub fn install_catalog_project(
     }
 
     fs::create_dir_all(&dest_dir).map_err(|e| format!("mkdir {}: {e}", dest_dir.display()))?;
-    let tmp = dest_dir.join(format!(".{file_name}.part"));
-    let dst = dest_dir.join(&file_name);
+    let tmp = dest_dir.join(format!(".{install_name}.part"));
+    let dst = dest_dir.join(&install_name);
     fs::write(&tmp, &bytes).map_err(|e| format!("write {}: {e}", tmp.display()))?;
     if dst.exists() {
         let _ = fs::remove_file(&dst);
@@ -451,11 +616,16 @@ pub fn install_catalog_project(
     })?;
 
     match kind {
-        CatalogKind::Mod | CatalogKind::NativeMod => {
-            let _ = set_mod_enabled(game_dir, &project.id, true);
+        CatalogKind::Mod => {
+            // Read the real manifest ID from horizon-mod.toml inside the downloaded .hmod so
+            // horizon-mods.txt always enables the exact ID Horizon checks at startup.
+            let real_id = inspect_hmod_details(&dst)
+                .map(|(id, _, _, _, _, _)| id)
+                .unwrap_or_else(|| project.id.clone());
+            let _ = set_mod_enabled(game_dir, &real_id, true);
         }
         CatalogKind::ResourcePack => {
-            let _ = set_resource_pack_enabled(game_dir, &file_name, true);
+            let _ = set_resource_pack_enabled(game_dir, &install_name, true);
         }
         _ => {}
     }
@@ -547,7 +717,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
     out
 }
 
-fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(input.len() * 3 / 4);
     let mut buf: u32 = 0;
     let mut bits: u8 = 0;
@@ -619,5 +789,52 @@ mod tests {
         assert!(p.matches_query("zoom"));
         assert_eq!(format_downloads(61_120), "61.1k");
         assert_eq!(format_downloads(420), "420");
+    }
+
+    #[test]
+    fn compatibility_filters_native_and_earlier_system_mods() {
+        let json = r#"{
+            "schema": 1,
+            "projects": [
+                {
+                    "id": "good_content",
+                    "kind": "mod",
+                    "name": "Good Content",
+                    "versions": [{
+                        "version": "1.0.0",
+                        "api": "0.2",
+                        "game": "26.4",
+                        "capabilities": ["registries"],
+                        "file": {"name": "good.hmod", "url": "https://dl.playhorizon.dev/good.hmod", "size": 100, "sha256": "aa"}
+                    }]
+                },
+                {
+                    "id": "old_hud",
+                    "kind": "mod",
+                    "name": "Old HUD",
+                    "versions": [{
+                        "version": "1.0.0",
+                        "api": "0.1",
+                        "game": "26.3",
+                        "capabilities": ["hud"],
+                        "file": {"name": "old.hmod", "url": "https://dl.playhorizon.dev/old.hmod", "size": 100, "sha256": "bb"}
+                    }]
+                },
+                {
+                    "id": "native_foo",
+                    "kind": "native-mod",
+                    "name": "Native Foo",
+                    "versions": [{
+                        "version": "1.0.0",
+                        "game": "26.4",
+                        "file": {"name": "native.hmod", "url": "https://dl.playhorizon.dev/native.hmod", "size": 100, "sha256": "cc"}
+                    }]
+                }
+            ]
+        }"#;
+        let idx: CatalogIndex = serde_json::from_str(json).unwrap();
+        assert_eq!(idx.compatibility(&idx.projects[0], "26.4").0, CatalogCompatibility::Compatible);
+        assert_eq!(idx.compatibility(&idx.projects[1], "26.4").0, CatalogCompatibility::EarlierModSystem);
+        assert_eq!(idx.compatibility(&idx.projects[2], "26.4").0, CatalogCompatibility::NeedsNativeBuild);
     }
 }

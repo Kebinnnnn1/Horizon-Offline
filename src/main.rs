@@ -24,21 +24,21 @@ use i18n::tr;
 use theme::{Appearance, ThemeTokens, UiStyle};
 use horizon::{
     DataPackInfo, EngineCatalogItem, EngineSource, HorizonBuild, LaunchOptions, LauncherSettings,
-    ModInfo, PINNED_MC_VERSION, ResourcePackInfo, ShaderPackInfo, SkinEntry, WorldSaveInfo,
-    apply_performance_preset, builtin_engine_catalog, check_lan_firewall_ready,
+    ModInfo, ModRuntimeSettings, PINNED_MC_VERSION, ResourcePackInfo, ShaderPackInfo, SkinEntry,
+    WorldSaveInfo, apply_performance_preset, builtin_engine_catalog, check_lan_firewall_ready,
     closest_existing_dir, compare_versions, configure_lan_firewall, decode_valid_skin_png,
     default_engine_dir, default_java_runtime_dir, default_resources_dir, default_skins_dir,
     delete_all_engines, delete_data_pack, delete_engine_build, delete_mod, detect_java_home,
-    detect_lan_ipv4, discover_horizon_builds, discover_local_engine_zips, download_horizon_engine,
+    detect_lan_ipv4, discover_horizon_builds, discover_mod_config_files, download_horizon_engine,
     exe_dir, extract_hmod_icon_png, fetch_online_engine_releases, format_size_short,
-    has_prepared_resources,
-    import_data_pack, import_resource_pack, import_shader_pack, import_skin_png,
-    install_horizon_engine_zip, is_managed_resources_dir, launch_horizon_client, load_settings,
-    materialize_mod_content_junctions, move_resource_pack, open_folder_in_explorer,
-    read_latest_crash_summary, read_research_lock_pin, redact_endpoints, run_horizon_prepare,
-    save_settings, scan_data_packs, scan_installed_mc_versions, scan_installed_mods,
-    scan_resource_packs, scan_saved_skins, scan_shader_packs, scan_worlds, set_all_mods_enabled,
-    set_data_pack_enabled, set_mod_enabled, set_picked_shader_pack, set_resource_pack_enabled,
+    has_prepared_resources, import_data_pack, import_resource_pack, import_shader_pack,
+    import_skin_png, install_horizon_engine_zip, is_managed_resources_dir, launch_horizon_client,
+    load_settings, materialize_mod_content_junctions, move_resource_pack, open_folder_in_explorer,
+    read_latest_crash_summary, read_mod_runtime_settings, read_research_lock_pin, redact_endpoints,
+    remove_mod_keybind, run_horizon_prepare, save_settings, scan_data_packs,
+    scan_installed_mc_versions, scan_installed_mods, scan_resource_packs, scan_saved_skins,
+    scan_shader_packs, scan_worlds, set_all_mods_enabled, set_data_pack_enabled, set_mod_enabled,
+    set_mod_keybind, set_picked_shader_pack, set_resource_pack_enabled, set_wasm_memory_cap,
 };
 use lan_sync::{
     DiscoveredHost, LAN_SYNC_PORT, LanModHost, LanModManifest, ModSyncDiff, apply_mod_sync,
@@ -46,9 +46,9 @@ use lan_sync::{
     spawn_lan_discovery_listener, upload_skin_to_lan_host,
 };
 use mod_catalog::{
-    CatalogIndex, CatalogKind, CatalogProject, CatalogVersion, decode_png_rgba,
-    fetch_catalog_index, fetch_or_load_icon_rgba, format_downloads, install_catalog_project,
-    load_cached_catalog,
+    CatalogCompatibility, CatalogIndex, CatalogKind, CatalogProject, CatalogVersion,
+    decode_png_rgba, fetch_catalog_index, fetch_or_load_icon_rgba, format_downloads,
+    install_catalog_project, load_cached_catalog,
 };
 use mojang::{
     DEFAULT_JAVA_COMPONENT, DownloadOptions, VersionManifest, download_java_runtime,
@@ -209,9 +209,16 @@ struct HorizonOfflineApp {
     pack_subtab: PackSubTab,
     settings: LauncherSettings,
     builds: Vec<HorizonBuild>,
-    local_engine_zips: Vec<EngineCatalogItem>,
     selected_build: usize,
     mods: Vec<ModInfo>,
+    mod_runtime_settings: ModRuntimeSettings,
+    mod_settings_open_id: Option<String>,
+    mod_show_global_settings: bool,
+    mod_wasm_cap_input: String,
+    mod_new_key_name: String,
+    mod_new_key_code: String,
+    catalog_show_incompatible: bool,
+    game_launching_until: Option<std::time::Instant>,
     shaders: Vec<ShaderPackInfo>,
     resource_packs: Vec<ResourcePackInfo>,
     worlds: Vec<WorldSaveInfo>,
@@ -270,8 +277,12 @@ impl HorizonOfflineApp {
         }
         let game_dir = PathBuf::from(&settings.game_dir);
         let builds = discover_horizon_builds(&settings.horizon_dir, &exe_dir());
-        let local_engine_zips = discover_local_engine_zips(&exe_dir());
         let mods = scan_installed_mods(&game_dir);
+        let mod_runtime_settings = read_mod_runtime_settings(&game_dir);
+        let mod_wasm_cap_input = mod_runtime_settings
+            .wasm_memory_cap_mib
+            .map(|v| v.to_string())
+            .unwrap_or_default();
         let shaders = scan_shader_packs(&game_dir);
         let resource_packs = scan_resource_packs(&game_dir);
         let worlds = scan_worlds(&game_dir);
@@ -326,9 +337,16 @@ impl HorizonOfflineApp {
             pack_subtab: PackSubTab::Shaders,
             settings,
             builds,
-            local_engine_zips,
             selected_build: 0,
             mods,
+            mod_runtime_settings,
+            mod_settings_open_id: None,
+            mod_show_global_settings: false,
+            mod_wasm_cap_input,
+            mod_new_key_name: String::new(),
+            mod_new_key_code: "key.keyboard.z".to_owned(),
+            catalog_show_incompatible: false,
+            game_launching_until: None,
             shaders,
             resource_packs,
             worlds,
@@ -510,7 +528,6 @@ impl HorizonOfflineApp {
     fn refresh_builds(&mut self) {
         let prev_exe = self.current_build().map(|b| b.client_exe.clone());
         self.builds = discover_horizon_builds(&self.settings.horizon_dir, &exe_dir());
-        self.local_engine_zips = discover_local_engine_zips(&exe_dir());
         self.selected_build = prev_exe
             .and_then(|exe| self.builds.iter().position(|b| b.client_exe == exe))
             .unwrap_or(0);
@@ -520,6 +537,12 @@ impl HorizonOfflineApp {
     fn refresh_mods(&mut self) {
         let game_dir = PathBuf::from(&self.settings.game_dir);
         self.mods = scan_installed_mods(&game_dir);
+        self.mod_runtime_settings = read_mod_runtime_settings(&game_dir);
+        self.mod_wasm_cap_input = self
+            .mod_runtime_settings
+            .wasm_memory_cap_mib
+            .map(|v| v.to_string())
+            .unwrap_or_default();
         self.env_cache.local_mod_fingerprint =
             compute_enabled_hmod_manifest(&game_dir, "", LAN_SYNC_PORT).fingerprint;
     }
@@ -1054,6 +1077,8 @@ impl HorizonOfflineApp {
         let shared = Arc::clone(&self.shared);
         let ctx_bg = ctx.clone();
 
+        self.game_launching_until =
+            Some(std::time::Instant::now() + std::time::Duration::from_secs(15));
         Self::set_status(&self.shared, "Launching Horizon...", Some(0.65));
 
         thread::spawn(move || {
@@ -1942,11 +1967,16 @@ impl HorizonOfflineApp {
             })
             .unwrap_or((None, None, None));
 
-        // Combine built-in hosted builds, local `.zip`s next to the launcher, and GitHub releases.
-        let mut catalog: Vec<EngineCatalogItem> = builtin_engine_catalog();
-        catalog.extend(self.local_engine_zips.iter().cloned());
+        // Combine official dl.playhorizon.dev & GitHub releases first, then built-in hosted fallbacks.
+        let mut catalog: Vec<EngineCatalogItem> = Vec::new();
         if let Some(remote) = &online_engines {
             catalog.extend(remote.iter().cloned());
+        }
+        for item in builtin_engine_catalog() {
+            let dup = catalog.iter().any(|c| c.source == item.source);
+            if !dup {
+                catalog.push(item);
+            }
         }
 
         let playable: HashSet<String> = self.playable_versions().into_iter().collect();
@@ -2061,6 +2091,95 @@ impl HorizonOfflineApp {
         });
         ui.add_space(14.0);
 
+        // ── Official Upstream Horizon Engine Card (direct from playhorizon.dev) ──
+        let official_upstream = catalog
+            .iter()
+            .find(|c| c.title.contains("Official Horizon"))
+            .cloned();
+        let official_ver = official_upstream
+            .as_ref()
+            .and_then(|o| o.mc_version.as_deref())
+            .unwrap_or("26.3");
+        let has_official_ver_installed = installed_engine_vers.contains(official_ver);
+        let mut install_official: Option<EngineCatalogItem> = None;
+        section_caption(ui, "Official Horizon Engine (playhorizon.dev)");
+        full_grouped_card(ui, |ui| {
+            ui.add_space(5.0);
+            let row = SplitRow::new(ui, 44.0, 152.0);
+            row.left(ui, |ui, left_w| {
+                status_dot(
+                    ui,
+                    if official_upstream.is_some() {
+                        GREEN
+                    } else if online_engines.is_none() {
+                        ACCENT
+                    } else {
+                        AMBER
+                    },
+                );
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    let title = official_upstream
+                        .as_ref()
+                        .map(|o| o.title.as_str())
+                        .unwrap_or("Official Horizon (dl.playhorizon.dev)");
+                    left_label(
+                        ui,
+                        (left_w - 22.0).max(120.0),
+                        RichText::new(title)
+                            .size(13.0)
+                            .strong()
+                            .color(theme::active().ink_primary),
+                    );
+                    let sub = if let Some(ref o) = official_upstream {
+                        let sz = o
+                            .size_bytes
+                            .map(|b| format!(" · {}", format_size_short(b)))
+                            .unwrap_or_default();
+                        format!(
+                            "Official upstream build for MC {official_ver} from playhorizon.dev{sz}"
+                        )
+                    } else if online_engines.is_none() {
+                        "Checking dl.playhorizon.dev for the latest official Horizon release…".to_owned()
+                    } else {
+                        "Could not reach dl.playhorizon.dev — check your connection or click Refresh.".to_owned()
+                    };
+                    left_label(
+                        ui,
+                        (left_w - 22.0).max(120.0),
+                        RichText::new(sub)
+                            .size(11.3)
+                            .color(theme::active().ink_secondary),
+                    );
+                });
+            });
+            row.right(ui, |ui| {
+                let lbl = if has_official_ver_installed {
+                    format!("Update Official {official_ver}")
+                } else {
+                    format!("Install Official {official_ver}")
+                };
+                if ios_button(
+                    ui,
+                    &mut self.springs,
+                    "ver_official_26_4_btn",
+                    &lbl,
+                    ButtonTone::Chip,
+                    Vec2::new(146.0, 28.0),
+                    !busy && official_upstream.is_some(),
+                )
+                .clicked()
+                {
+                    install_official = official_upstream.clone();
+                }
+            });
+            ui.add_space(5.0);
+        });
+        if let Some(item) = install_official {
+            install_catalog = Some(item);
+        }
+        ui.add_space(12.0);
+
         // ── Level 2: Clean Unified "Choose a Version" List (one row per version) ──
         section_caption(ui, "Choose a version");
         full_grouped_card(ui, |ui| {
@@ -2076,12 +2195,12 @@ impl HorizonOfflineApp {
                     .and_then(|m| m.versions.iter().find(|v| &v.id == vid))
                     .map(|v| v.release_time.get(..10).unwrap_or(&v.release_time));
 
-                // Pick the best install source for this version (prefer fast local bundle if present).
+                // Pick the best install source for this version (prefer official dl.playhorizon.dev release).
                 let best_source = catalog
                     .iter()
                     .find(|c| {
                         c.mc_version.as_deref() == Some(vid.as_str())
-                            && matches!(c.source, EngineSource::LocalZip(_))
+                            && c.title.contains("Official Horizon")
                     })
                     .or_else(|| {
                         catalog
@@ -2274,7 +2393,7 @@ impl HorizonOfflineApp {
                         ui.add_space(6.0);
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
                         paint_spinner(ui, r.center(), 5.0, ACCENT);
-                        ui.label(RichText::new("Checking GitHub…").size(11.0).color(theme::active().ink_tertiary));
+                        ui.label(RichText::new("Checking playhorizon.dev & GitHub…").size(11.0).color(theme::active().ink_tertiary));
                     } else if let Some(err) = &online_err
                         && catalog.is_empty()
                     {
@@ -4295,7 +4414,9 @@ impl HorizonOfflineApp {
         ui.add_space(8.0);
         let mc_ver = self.active_mc_version();
         let query = self.catalog_search.trim().to_ascii_lowercase();
-        let mut items: Vec<(&CatalogProject, &CatalogVersion)> = projects
+        let cat_idx = catalog.as_ref().expect("checked above");
+        let mut hidden_incompatible = 0usize;
+        let mut items: Vec<(&CatalogProject, &CatalogVersion, CatalogCompatibility)> = projects
             .iter()
             .filter_map(|p| {
                 let kind = p.parsed_kind();
@@ -4312,20 +4433,36 @@ impl HorizonOfflineApp {
                 if !kind_ok || !p.matches_query(&query) {
                     return None;
                 }
-                let ver = p.best_version(&mc_ver)?;
-                Some((p, ver))
+                let (compat, ver_opt) = cat_idx.compatibility(p, &mc_ver);
+                let ver = ver_opt?;
+                let force_show = self.catalog_show_incompatible
+                    || self.catalog_kind == CatalogKindFilter::Native;
+                if !compat.is_installable() && !force_show {
+                    hidden_incompatible += 1;
+                    return None;
+                }
+                Some((p, ver, compat))
             })
             .collect();
 
         match self.catalog_sort {
             CatalogSort::Downloads => {
-                items.sort_by(|a, b| b.0.downloads.cmp(&a.0.downloads).then(a.0.name.cmp(&b.0.name)));
+                items.sort_by(|a, b| {
+                    b.2.is_installable()
+                        .cmp(&a.2.is_installable())
+                        .then(b.0.downloads.cmp(&a.0.downloads))
+                        .then(a.0.name.cmp(&b.0.name))
+                });
             }
             CatalogSort::Name => {
                 items.sort_by(|a, b| {
-                    a.0.name
-                        .to_ascii_lowercase()
-                        .cmp(&b.0.name.to_ascii_lowercase())
+                    b.2.is_installable()
+                        .cmp(&a.2.is_installable())
+                        .then(
+                            a.0.name
+                                .to_ascii_lowercase()
+                                .cmp(&b.0.name.to_ascii_lowercase()),
+                        )
                 });
             }
         }
@@ -4333,9 +4470,14 @@ impl HorizonOfflineApp {
         let mut want_install: Option<(CatalogProject, CatalogVersion)> = None;
         let mut icons_to_fetch: Vec<(String, String)> = Vec::new();
         let status_line = format!(
-            "Showing {} of {} projects{}",
+            "Showing {} compatible project(s) for MC {}{}{}",
             items.len(),
-            projects.len(),
+            mc_ver,
+            if hidden_incompatible > 0 {
+                format!(" · {hidden_incompatible} incompatible hidden")
+            } else {
+                String::new()
+            },
             if loading {
                 " · refreshing..."
             } else if online {
@@ -4344,14 +4486,37 @@ impl HorizonOfflineApp {
                 " · cached"
             }
         );
-        ui.label(RichText::new(status_line).size(11.2).color(theme::active().ink_tertiary));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(status_line).size(11.2).color(theme::active().ink_tertiary));
+            if hidden_incompatible > 0 || self.catalog_show_incompatible {
+                ui.add_space(6.0);
+                let tog_lbl = if self.catalog_show_incompatible {
+                    "Hide incompatible"
+                } else {
+                    "Show incompatible"
+                };
+                if ios_button(
+                    ui,
+                    &mut self.springs,
+                    "cat_toggle_incompat",
+                    tog_lbl,
+                    ButtonTone::ChipSoft,
+                    Vec2::new(122.0, 22.0),
+                    true,
+                )
+                .clicked()
+                {
+                    self.catalog_show_incompatible = !self.catalog_show_incompatible;
+                }
+            }
+        });
         ui.add_space(6.0);
 
         if items.is_empty() {
             full_surface_card(ui, |ui| {
                 ui.add_space(24.0);
                 ui.vertical_centered(|ui| {
-                    ui.label(RichText::new("No projects match your search").size(13.0).color(theme::active().ink_secondary));
+                    ui.label(RichText::new("No compatible projects match your search").size(13.0).color(theme::active().ink_secondary));
                 });
                 ui.add_space(24.0);
             });
@@ -4363,7 +4528,7 @@ impl HorizonOfflineApp {
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         scroll_content(ui, |ui| {
-                            for (idx, (p, v)) in items.iter().take(max_show).enumerate() {
+                            for (idx, (p, v, compat)) in items.iter().take(max_show).enumerate() {
                                 if idx > 0 {
                                     hairline_divider(ui);
                                 }
@@ -4379,7 +4544,7 @@ impl HorizonOfflineApp {
                                     CatalogKind::DataPack => theme::active().live,
                                     _ => theme::active().ink_secondary,
                                 };
-                                let row = SplitRow::new(ui, 54.0, 168.0);
+                                let row = SplitRow::new(ui, 54.0, 178.0);
                                 row.paint_hover(ui, &mut self.springs, ("cat_row", &p.id));
                                 row.left(ui, |ui, _| {
                                     if ui.is_rect_visible(ui.max_rect())
@@ -4436,38 +4601,49 @@ impl HorizonOfflineApp {
                                     });
                                 });
                                 row.right(ui, |ui| {
-                                    let btn_lbl = if is_this_installing {
+                                    let is_compat = compat.is_installable();
+                                    let btn_lbl = if !is_compat {
+                                        match compat {
+                                            CatalogCompatibility::NeedsNativeBuild => "Native SDK",
+                                            CatalogCompatibility::EarlierModSystem => "Old API",
+                                            CatalogCompatibility::Revoked(_) => "Removed",
+                                            _ => "Unsupported",
+                                        }
+                                    } else if is_this_installing {
                                         "Installing"
                                     } else if installed {
                                         "Installed"
                                     } else {
                                         "Install"
                                     };
-                                    let tone = if installed {
+                                    let tone = if !is_compat || installed {
                                         ButtonTone::ChipSoft
                                     } else {
                                         ButtonTone::Chip
                                     };
-                                    let can_click = installing.is_none()
+                                    let can_click = is_compat
+                                        && installing.is_none()
                                         && !(p.parsed_kind() == CatalogKind::DataPack
                                             && self.selected_world.is_empty());
-                                    if ios_button(
+                                    let mut btn_resp = ios_button(
                                         ui,
                                         &mut self.springs,
                                         ("cat_inst", &p.id),
                                         btn_lbl,
                                         tone,
-                                        Vec2::new(84.0, 26.0),
+                                        Vec2::new(88.0, 26.0),
                                         can_click,
-                                    )
-                                    .clicked()
-                                    {
+                                    );
+                                    if let Some(reason) = compat.reason() {
+                                        btn_resp = btn_resp.on_hover_text(reason);
+                                    }
+                                    if btn_resp.clicked() && is_compat {
                                         want_install = Some(((*p).clone(), (*v).clone()));
                                     }
                                     let kind = p.parsed_kind();
                                     let kcol = match kind {
                                         CatalogKind::Mod => ACCENT,
-                                        CatalogKind::NativeMod => GREEN,
+                                        CatalogKind::NativeMod => AMBER,
                                         CatalogKind::Shader | CatalogKind::ShaderPack => AMBER,
                                         CatalogKind::ResourcePack => ACCENT,
                                         CatalogKind::DataPack => GREEN,
@@ -4596,11 +4772,11 @@ impl HorizonOfflineApp {
         let enabled_count = self.mods.iter().filter(|m| m.enabled).count();
         let total_size: u64 = self.mods.iter().map(|m| m.size_bytes).sum();
 
-        // ── Search, Filter & Bulk Actions Bar ──
+        // ── Search, Filter, Mod Settings & Bulk Actions Bar ──
         let mut bulk_enable: Option<bool> = None;
         full_grouped_card(ui, |ui| {
             ui.add_space(4.0);
-            let top = SplitRow::new(ui, 28.0, 178.0);
+            let top = SplitRow::new(ui, 28.0, 282.0);
             top.left(ui, |ui, left_w| {
                 status_dot(ui, if enabled_count > 0 { GREEN } else { TEXT_TERTIARY });
                 let summary = format!(
@@ -4617,6 +4793,19 @@ impl HorizonOfflineApp {
             top.right(ui, |ui| {
                 let any_enabled = enabled_count > 0;
                 let any_disabled = enabled_count < self.mods.len();
+                if ios_button(
+                    ui,
+                    &mut self.springs,
+                    "mods_global_settings_btn",
+                    if self.mod_show_global_settings { "Hide Settings" } else { "Mod Settings" },
+                    if self.mod_show_global_settings { ButtonTone::Chip } else { ButtonTone::ChipSoft },
+                    Vec2::new(98.0, 26.0),
+                    true,
+                )
+                .clicked()
+                {
+                    self.mod_show_global_settings = !self.mod_show_global_settings;
+                }
                 if ios_button(
                     ui,
                     &mut self.springs,
@@ -4683,6 +4872,122 @@ impl HorizonOfflineApp {
                     if on { GREEN } else { TEXT_SECONDARY },
                 );
                 self.refresh_mods();
+            }
+        }
+        if self.mod_show_global_settings {
+            ui.add_space(8.0);
+            let mut save_wasm_cap = false;
+            let mut clear_wasm_cap = false;
+            let mut open_config_dir = false;
+            full_grouped_card(ui, |ui| {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Mod Runtime Settings")
+                            .size(12.6)
+                            .strong()
+                            .color(theme::active().ink_primary),
+                    );
+                    ui.label(
+                        RichText::new("· Stored in horizon-mods.txt & config/")
+                            .size(11.0)
+                            .color(theme::active().ink_tertiary),
+                    );
+                });
+                ui.add_space(6.0);
+                hairline_divider(ui);
+                ui.add_space(6.0);
+                let cap_row = SplitRow::new(ui, 30.0, 232.0);
+                cap_row.left(ui, |ui, left_w| {
+                    left_label(
+                        ui,
+                        152.0,
+                        RichText::new("WASM memory cap (MiB)")
+                            .size(12.0)
+                            .color(theme::active().ink_secondary),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.mod_wasm_cap_input)
+                            .margin(Margin::symmetric(8, 5))
+                            .desired_width((left_w - 164.0).clamp(72.0, 120.0))
+                            .hint_text("Auto (4096)"),
+                    );
+                });
+                cap_row.right(ui, |ui| {
+                    if ios_button(
+                        ui,
+                        &mut self.springs,
+                        "mod_open_cfg_dir",
+                        "Config Folder",
+                        ButtonTone::ChipSoft,
+                        Vec2::new(98.0, 26.0),
+                        true,
+                    )
+                    .clicked()
+                    {
+                        open_config_dir = true;
+                    }
+                    if ios_button(
+                        ui,
+                        &mut self.springs,
+                        "mod_wasm_cap_clear",
+                        "Reset",
+                        ButtonTone::ChipSoft,
+                        Vec2::new(58.0, 26.0),
+                        self.mod_runtime_settings.wasm_memory_cap_mib.is_some(),
+                    )
+                    .clicked()
+                    {
+                        clear_wasm_cap = true;
+                    }
+                    if ios_button(
+                        ui,
+                        &mut self.springs,
+                        "mod_wasm_cap_save",
+                        "Save",
+                        ButtonTone::Chip,
+                        Vec2::new(58.0, 26.0),
+                        true,
+                    )
+                    .clicked()
+                    {
+                        save_wasm_cap = true;
+                    }
+                });
+                ui.add_space(4.0);
+            });
+            if open_config_dir {
+                let cfg_dir = game_dir.join("config");
+                let _ = std::fs::create_dir_all(&cfg_dir);
+                if let Err(err) = open_folder_in_explorer(&cfg_dir) {
+                    Self::set_status(&self.shared, err, None);
+                }
+            }
+            if clear_wasm_cap {
+                match set_wasm_memory_cap(&game_dir, None) {
+                    Ok(()) => {
+                        self.notify("Reset WASM memory cap to default", GREEN);
+                        self.refresh_mods();
+                    }
+                    Err(e) => self.notify(e, RED),
+                }
+            } else if save_wasm_cap {
+                let trimmed = self.mod_wasm_cap_input.trim();
+                let parsed = if trimmed.is_empty() {
+                    Ok(None)
+                } else {
+                    trimmed
+                        .parse::<u32>()
+                        .map(|v| Some(v.clamp(1, 4096)))
+                        .map_err(|_| "Enter a number between 1 and 4096 MiB.".to_owned())
+                };
+                match parsed.and_then(|v| set_wasm_memory_cap(&game_dir, v)) {
+                    Ok(()) => {
+                        self.notify("Saved WASM memory cap", GREEN);
+                        self.refresh_mods();
+                    }
+                    Err(e) => self.notify(e, RED),
+                }
             }
         }
         ui.add_space(8.0);
@@ -4860,6 +5165,9 @@ impl HorizonOfflineApp {
 
         let mut toggled: Option<(String, bool)> = None;
         let mut to_delete: Option<ModInfo> = None;
+        let mut save_keybind: Option<(String, String, String)> = None;
+        let mut remove_keybind: Option<(String, String)> = None;
+        let mut open_mod_cfg_file: Option<PathBuf> = None;
 
         // Pre-populate installed mod icons from .hmod archives or catalog cache
         let cat_ref = self
@@ -4934,7 +5242,7 @@ impl HorizonOfflineApp {
                                     "wasm" => theme::active().accent_soft,
                                     _ => theme::active().warn,
                                 };
-                                let row = SplitRow::new(ui, row_h, ROW_CHIP_SIZE.x + 166.0);
+                                let row = SplitRow::new(ui, row_h, ROW_CHIP_SIZE.x + 242.0);
                                 row.paint_hover(ui, &mut self.springs, ("mod_row", &m.mod_id));
                                 row.left(ui, |ui, _| {
                                     let mut on = m.enabled;
@@ -4994,6 +5302,25 @@ impl HorizonOfflineApp {
                                     {
                                         to_delete = Some((*m).clone());
                                     }
+                                    let is_cfg_open =
+                                        self.mod_settings_open_id.as_deref() == Some(m.mod_id.as_str());
+                                    if ios_button(
+                                        ui,
+                                        &mut self.springs,
+                                        ("mod_cfg", &m.mod_id),
+                                        if is_cfg_open { "Close" } else { "Settings" },
+                                        if is_cfg_open { ButtonTone::Chip } else { ButtonTone::ChipSoft },
+                                        Vec2::new(72.0, 26.0),
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        if is_cfg_open {
+                                            self.mod_settings_open_id = None;
+                                        } else {
+                                            self.mod_settings_open_id = Some(m.mod_id.clone());
+                                        }
+                                    }
                                     let kind_col = match m.kind.as_str() {
                                         "native" => GREEN,
                                         "wasm" => ACCENT,
@@ -5007,6 +5334,150 @@ impl HorizonOfflineApp {
                                     };
                                     pill_badge(ui, &m.side.to_ascii_uppercase(), side_col);
                                 });
+                                // Inline expandable Mod Settings drawer (keybinds + config files)
+                                if self.mod_settings_open_id.as_deref() == Some(m.mod_id.as_str()) {
+                                    ui.add_space(6.0);
+                                    let th = theme::active();
+                                    egui::Frame::new()
+                                        .fill(th.input_bg)
+                                        .stroke(Stroke::new(1.0_f32, th.border))
+                                        .corner_radius(CornerRadius::same(12))
+                                        .inner_margin(Margin::symmetric(12, 10))
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new(format!("{} — Mod Settings", m.name))
+                                                        .size(12.2)
+                                                        .strong()
+                                                        .color(th.ink_primary),
+                                                );
+                                                ui.label(
+                                                    RichText::new(format!("id: {}", m.mod_id))
+                                                        .size(11.0)
+                                                        .color(th.ink_tertiary),
+                                                );
+                                            });
+                                            ui.add_space(6.0);
+                                            // Keybinds section
+                                            ui.label(
+                                                RichText::new("Keybinds (horizon-mods.txt)")
+                                                    .size(11.3)
+                                                    .strong()
+                                                    .color(th.ink_secondary),
+                                            );
+                                            ui.add_space(4.0);
+                                            let binds = self.mod_runtime_settings.keys.get(&m.mod_id);
+                                            if let Some(map) = binds
+                                                && !map.is_empty()
+                                            {
+                                                for (kname, kval) in map {
+                                                    let kr = SplitRow::new(ui, 26.0, 74.0);
+                                                    kr.left(ui, |ui, _| {
+                                                        ui.label(
+                                                            RichText::new(format!("{kname}  ->  {kval}"))
+                                                                .size(11.6)
+                                                                .color(th.ink_primary),
+                                                        );
+                                                    });
+                                                    kr.right(ui, |ui| {
+                                                        if ios_button(
+                                                            ui,
+                                                            &mut self.springs,
+                                                            ("mod_k_rm", &m.mod_id, kname),
+                                                            "Reset",
+                                                            ButtonTone::ChipSoft,
+                                                            Vec2::new(62.0, 22.0),
+                                                            true,
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            remove_keybind = Some((m.mod_id.clone(), kname.clone()));
+                                                        }
+                                                    });
+                                                }
+                                            } else {
+                                                ui.label(
+                                                    RichText::new("No custom keybinds set for this mod yet.")
+                                                        .size(11.2)
+                                                        .color(th.ink_tertiary),
+                                                );
+                                            }
+                                            ui.add_space(5.0);
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.add(
+                                                    egui::TextEdit::singleline(&mut self.mod_new_key_name)
+                                                        .margin(Margin::symmetric(8, 4))
+                                                        .desired_width(120.0)
+                                                        .hint_text("action (e.g. zoom)"),
+                                                );
+                                                ui.add(
+                                                    egui::TextEdit::singleline(&mut self.mod_new_key_code)
+                                                        .margin(Margin::symmetric(8, 4))
+                                                        .desired_width(146.0)
+                                                        .hint_text("key.keyboard.z"),
+                                                );
+                                                let can_save_k = !self.mod_new_key_name.trim().is_empty()
+                                                    && !self.mod_new_key_code.trim().is_empty();
+                                                if ios_button(
+                                                    ui,
+                                                    &mut self.springs,
+                                                    ("mod_k_add", &m.mod_id),
+                                                    "Save Keybind",
+                                                    ButtonTone::Chip,
+                                                    Vec2::new(98.0, 24.0),
+                                                    can_save_k,
+                                                )
+                                                .clicked()
+                                                {
+                                                    save_keybind = Some((
+                                                        m.mod_id.clone(),
+                                                        self.mod_new_key_name.trim().to_owned(),
+                                                        self.mod_new_key_code.trim().to_owned(),
+                                                    ));
+                                                }
+                                            });
+                                            ui.add_space(6.0);
+                                            hairline_divider(ui);
+                                            ui.add_space(6.0);
+                                            // Config files section
+                                            let cfg_files = discover_mod_config_files(&game_dir, &m.mod_id);
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.label(
+                                                    RichText::new(format!("Config files ({})", cfg_files.len()))
+                                                        .size(11.3)
+                                                        .strong()
+                                                        .color(th.ink_secondary),
+                                                );
+                                                if cfg_files.is_empty() {
+                                                    ui.label(
+                                                        RichText::new("· No config files found in config/ or .horizon-mod-data/")
+                                                            .size(11.0)
+                                                            .color(th.ink_tertiary),
+                                                    );
+                                                } else {
+                                                    for (cidx, cf) in cfg_files.iter().enumerate() {
+                                                        let fname = cf
+                                                            .file_name()
+                                                            .and_then(|s| s.to_str())
+                                                            .unwrap_or("config");
+                                                        if ios_button(
+                                                            ui,
+                                                            &mut self.springs,
+                                                            ("mod_cfg_open", &m.mod_id, cidx),
+                                                            fname,
+                                                            ButtonTone::ChipSoft,
+                                                            Vec2::new((fname.len() as f32 * 6.8 + 20.0).clamp(76.0, 180.0), 22.0),
+                                                            true,
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            open_mod_cfg_file = Some(cf.clone());
+                                                        }
+                                                    }
+                                                }
+                                            });
+                                        });
+                                }
                                 ui.add_space(6.0);
                             }
                         });
@@ -5021,6 +5492,32 @@ impl HorizonOfflineApp {
                 if on { GREEN } else { TEXT_SECONDARY },
             );
             self.refresh_mods();
+        }
+        if let Some((mid, kname, kval)) = save_keybind {
+            match set_mod_keybind(&game_dir, &mid, &kname, &kval) {
+                Ok(()) => {
+                    self.mod_new_key_name.clear();
+                    self.notify(format!("Saved keybind {kname} for {mid}"), GREEN);
+                    self.refresh_mods();
+                }
+                Err(e) => self.notify(e, RED),
+            }
+        }
+        if let Some((mid, kname)) = remove_keybind {
+            match remove_mod_keybind(&game_dir, &mid, &kname) {
+                Ok(()) => {
+                    self.notify(format!("Reset keybind {kname} for {mid}"), TEXT_SECONDARY);
+                    self.refresh_mods();
+                }
+                Err(e) => self.notify(e, RED),
+            }
+        }
+        if let Some(cf) = open_mod_cfg_file {
+            if let Some(parent) = cf.parent()
+                && let Err(err) = open_folder_in_explorer(parent)
+            {
+                Self::set_status(&self.shared, err, None);
+            }
         }
         if let Some(m) = to_delete {
             match delete_mod(&game_dir, &m) {
@@ -5619,12 +6116,19 @@ impl eframe::App for HorizonOfflineApp {
             self.last_theme_key = theme_key;
             apply_theme_visuals(ctx, tokens);
         }
+        let launch_quiet = self
+            .game_launching_until
+            .is_some_and(|until| std::time::Instant::now() < until);
+        let mut backdrop_tokens = tokens;
+        if launch_quiet {
+            backdrop_tokens.reduced_motion = true;
+        }
         self.backdrop.paint(
             ctx,
             BackdropSpec {
-                tokens,
+                tokens: backdrop_tokens,
                 dimmed: self.tab != Tab::Play,
-                rain: self.settings.ambient_rain,
+                rain: self.settings.ambient_rain && !launch_quiet,
             },
         );
 

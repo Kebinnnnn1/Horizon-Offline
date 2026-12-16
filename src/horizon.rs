@@ -1643,99 +1643,39 @@ pub fn builtin_engine_catalog() -> Vec<EngineCatalogItem> {
     items
 }
 
-/// Scans `app_dir` (and `app_dir/dist` for dev checkouts) for local Horizon engine `.zip` bundles
-/// so the user can install them with one click without manually hunting for files.
-pub fn discover_local_engine_zips(app_dir: &Path) -> Vec<EngineCatalogItem> {
-    let mut search_dirs = vec![app_dir.to_path_buf()];
-    let dist_dir = app_dir.join("dist");
-    if dist_dir.is_dir() {
-        search_dirs.push(dist_dir);
-    }
-    if let Some(parent) = app_dir.parent().and_then(Path::parent) {
-        let repo_dist = parent.join("dist");
-        if repo_dist.is_dir() && !search_dirs.contains(&repo_dist) {
-            search_dirs.push(repo_dist);
-        }
-    }
-    let mut items = Vec::new();
-    let mut seen = HashSet::new();
-    for dir in search_dirs {
-        let Ok(rd) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in rd.flatten() {
-            let path = entry.path();
-            if !path.is_file()
-                || !path
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
-            {
-                continue;
-            }
-            let key = path
-                .canonicalize()
-                .unwrap_or_else(|_| path.clone())
-                .to_string_lossy()
-                .to_ascii_lowercase();
-            if !seen.insert(key) {
-                continue;
-            }
-            let Some(mc_version) = inspect_engine_zip(&path) else {
-                continue;
-            };
-            let fname = path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("horizon-engine.zip")
-                .to_owned();
-            let size_bytes = fs::metadata(&path).ok().map(|m| m.len());
-            let title = match &mc_version {
-                Some(v) => format!("MC {v} · Local bundle"),
-                None => "Local Horizon engine".to_owned(),
-            };
-            items.push(EngineCatalogItem {
-                title,
-                detail: fname,
-                mc_version,
-                size_bytes,
-                source: EngineSource::LocalZip(path),
-            });
-        }
-    }
-    items.sort_by(|a, b| {
-        compare_versions(
-            b.mc_version.as_deref().unwrap_or(""),
-            a.mc_version.as_deref().unwrap_or(""),
-        )
-        .then_with(|| a.detail.cmp(&b.detail))
-    });
-    items
-}
-
 fn platform_engine_asset_matches(asset_name: &str) -> bool {
     let lower = asset_name.to_ascii_lowercase();
     if !lower.ends_with(".zip") {
         return false;
     }
-    if lower.contains("launcher") || lower.contains("source") || lower.contains("sdk") {
+    if lower.contains("launcher")
+        || lower.contains("source")
+        || lower.contains("sdk")
+        || lower.contains("server")
+    {
         return false;
     }
     #[cfg(all(windows, target_arch = "x86_64"))]
     {
-        lower.contains("windows-x64") || lower.contains("win64")
+        lower.contains("windows-x64")
+            || lower.contains("windows-x86_64")
+            || lower.contains("win64")
     }
     #[cfg(all(windows, target_arch = "aarch64"))]
     {
-        lower.contains("windows-arm64")
+        lower.contains("windows-arm64") || lower.contains("windows-aarch64")
     }
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
-        lower.contains("macos-arm64") || lower.contains("macos-universal")
+        lower.contains("macos-arm64")
+            || lower.contains("macos-aarch64")
+            || lower.contains("macos-universal")
     }
     #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
     {
-        lower.contains("macos-x64") || lower.contains("macos-universal")
+        lower.contains("macos-x64")
+            || lower.contains("macos-x86_64")
+            || lower.contains("macos-universal")
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
@@ -1764,8 +1704,97 @@ fn infer_mc_version_from_text(text: &str) -> Option<String> {
     None
 }
 
-/// Fetches downloadable Horizon engine `.zip` releases for this platform from GitHub
-/// (`horizon-rust/horizon` official builds + `Kebinnnnn1/Horizon-Offline` releases).
+const OFFICIAL_DIST_RELEASES_URL: &str = "https://dl.playhorizon.dev/dist/releases.json";
+
+/// Parses Horizon's signed `dist/releases.json` envelope and extracts official game engine
+/// archives for the current platform (skipping launcher and SDK tags).
+/// `resolve_game_version` optionally fetches `<tag>/sdk.json` to learn the exact Minecraft
+/// version (`build.game`, e.g. `"26.3"` or `"26.4"`) instead of guessing.
+pub fn parse_official_dist_releases_with<F>(
+    raw_envelope: &str,
+    mut resolve_game_version: F,
+) -> Result<Vec<EngineCatalogItem>, String>
+where
+    F: FnMut(&str, &str) -> Option<String>,
+{
+    let env: Value =
+        serde_json::from_str(raw_envelope).map_err(|e| format!("parse releases envelope: {e}"))?;
+    let payload_b64 = env
+        .get("payload")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "releases envelope missing payload".to_owned())?;
+    let payload_bytes = crate::mod_catalog::base64_decode(payload_b64)?;
+    let payload: Value = serde_json::from_slice(&payload_bytes)
+        .map_err(|e| format!("parse releases payload: {e}"))?;
+    let base = payload
+        .get("bases")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.iter().find_map(Value::as_str))
+        .unwrap_or("https://dl.playhorizon.dev/{tag}/{file}");
+    let Some(tags) = payload.get("tags").and_then(Value::as_array) else {
+        return Ok(Vec::new());
+    };
+
+    let mut items = Vec::new();
+    let mut sdk_probed = 0usize;
+    for tag_obj in tags {
+        let tag = tag_obj.get("tag").and_then(Value::as_str).unwrap_or("");
+        if tag.is_empty()
+            || tag.starts_with("launcher")
+            || tag.starts_with("sdk")
+            || tag.starts_with("mixins")
+        {
+            continue;
+        }
+        let title_raw = tag_obj
+            .get("title")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(tag);
+        let Some(files) = tag_obj.get("files").and_then(Value::as_array) else {
+            continue;
+        };
+        let has_sdk = files
+            .iter()
+            .any(|f| f.get("name").and_then(Value::as_str) == Some("sdk.json"));
+        let mut resolved_ver: Option<String> = infer_mc_version_from_text(title_raw)
+            .or_else(|| infer_mc_version_from_text(tag));
+        if resolved_ver.is_none() && has_sdk && sdk_probed < 3 {
+            sdk_probed += 1;
+            let sdk_url = base.replace("{tag}", tag).replace("{file}", "sdk.json");
+            resolved_ver = resolve_game_version(tag, &sdk_url);
+        }
+
+        for file in files {
+            let Some(name) = file.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            if !platform_engine_asset_matches(name) {
+                continue;
+            }
+            let size_bytes = file.get("size").and_then(Value::as_u64);
+            let url = base.replace("{tag}", tag).replace("{file}", name);
+            let mc_version = infer_mc_version_from_text(name).or_else(|| resolved_ver.clone());
+            let title = if let Some(ref v) = mc_version {
+                format!("Official Horizon {v} · {title_raw}")
+            } else {
+                format!("Official Horizon · {title_raw}")
+            };
+            items.push(EngineCatalogItem {
+                title,
+                detail: format!("{name} · dl.playhorizon.dev"),
+                mc_version,
+                size_bytes,
+                source: EngineSource::RemoteUrl(url),
+            });
+        }
+    }
+    Ok(items)
+}
+
+/// Fetches downloadable Horizon engine `.zip` releases for this platform from Horizon's official
+/// signed distribution feed (`dl.playhorizon.dev/dist/releases.json`) first, then GitHub releases
+/// (`horizon-rust/horizon` + `Kebinnnnn1/Horizon-Offline`).
 pub fn fetch_online_engine_releases() -> Result<Vec<EngineCatalogItem>, String> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(std::time::Duration::from_secs(10))
@@ -1773,14 +1802,45 @@ pub fn fetch_online_engine_releases() -> Result<Vec<EngineCatalogItem>, String> 
         .user_agent("HorizonOffline/0.1")
         .build();
 
+    let mut items = Vec::new();
+    let mut seen_urls = HashSet::new();
+    let mut last_err: Option<String> = None;
+
+    // 1. Official Horizon signed release feed (dl.playhorizon.dev)
+    match agent.get(OFFICIAL_DIST_RELEASES_URL).call() {
+        Ok(resp) => {
+            if let Ok(raw) = resp.into_string() {
+                match parse_official_dist_releases_with(&raw, |_tag, sdk_url| {
+                    let resp = agent.get(sdk_url).call().ok()?;
+                    let val: Value = resp.into_json().ok()?;
+                    val.get("build")
+                        .and_then(|b| b.get("game"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                }) {
+                    Ok(official) => {
+                        for item in official {
+                            if let EngineSource::RemoteUrl(ref u) = item.source
+                                && seen_urls.insert(u.clone())
+                            {
+                                items.push(item);
+                            }
+                        }
+                    }
+                    Err(e) => last_err = Some(format!("dl.playhorizon.dev: {e}")),
+                }
+            }
+        }
+        Err(e) => last_err = Some(format!("dl.playhorizon.dev: {e}")),
+    }
+
+    // 2. GitHub release feeds
     let repos = [
         ("horizon-rust/horizon", "Official Horizon"),
         ("Kebinnnnn1/Horizon-Offline", "Horizon Offline"),
     ];
-
-    let mut items = Vec::new();
-    let mut seen_urls = HashSet::new();
-    let mut last_err: Option<String> = None;
 
     for (repo, source_label) in repos {
         let url = format!("https://api.github.com/repos/{repo}/releases?per_page=15");
@@ -2043,9 +2103,9 @@ fn inspect_build_folder(
     })
 }
 
-/// Discovers usable Horizon client binaries: custom folder, bundled `{app}/horizon`,
-/// official Horizon Launcher version store, and local Desktop checkout.
-pub fn discover_horizon_builds(custom_dir: &str, app_dir: &Path) -> Vec<HorizonBuild> {
+/// Discovers usable Horizon client binaries: custom folder, downloaded engines inside
+/// `%APPDATA%\horizon-offline\engine`, official Horizon Launcher version store, and local checkout.
+pub fn discover_horizon_builds(custom_dir: &str, _app_dir: &Path) -> Vec<HorizonBuild> {
     let mut builds = Vec::new();
     let mut seen = HashSet::new();
 
@@ -2074,22 +2134,6 @@ pub fn discover_horizon_builds(custom_dir: &str, app_dir: &Path) -> Vec<HorizonB
             push(inspect_build_folder(&p, "custom", None, "Custom"));
         }
     }
-
-    // Bundled runtime shipped inside the installer ({app}/horizon or macOS .app/Contents/Resources/horizon)
-    let bundled = app_dir.join("horizon");
-    if bundled.is_dir() {
-        push(inspect_build_folder(&bundled, "bundled", None, "Bundled"));
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(contents_dir) = app_dir.parent() {
-            let mac_res = contents_dir.join("Resources").join("horizon");
-            if mac_res.is_dir() {
-                push(inspect_build_folder(&mac_res, "bundled", None, "Bundled"));
-            }
-        }
-    }
-    push(inspect_build_folder(app_dir, "bundled", None, "Bundled"));
 
     // Downloaded engine inside app_data_dir()/engine
     let downloaded_engine = default_engine_dir();
@@ -2377,6 +2421,123 @@ pub fn delete_mod(game_dir: &Path, m: &ModInfo) -> Result<(), String> {
     states.remove(&m.mod_id);
     let _ = write_mods_txt(game_dir, &states, &others);
     Ok(())
+}
+
+/// Mod runtime settings & keybinds stored in `horizon-mods.txt` beside `mod.<id>:true|false`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModRuntimeSettings {
+    /// Optional cap on each WASM mod dependency group's memory (`wasm.memory_cap_mib:<1..4096>`).
+    pub wasm_memory_cap_mib: Option<u32>,
+    /// Per-mod keybinds: `mod_id -> (key_name -> key_code)` from `key.<mod_id>.<name>:<value>`.
+    pub keys: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+pub fn read_mod_runtime_settings(game_dir: &Path) -> ModRuntimeSettings {
+    let mut out = ModRuntimeSettings::default();
+    let (_, others) = read_mods_txt(game_dir);
+    for line in others {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("wasm.memory_cap_mib:") {
+            if let Ok(v) = rest.trim().parse::<u32>()
+                && (1..=4096).contains(&v)
+            {
+                out.wasm_memory_cap_mib = Some(v);
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("key.")
+            && let Some((lhs, val)) = rest.split_once(':')
+            && let Some((mod_id, key_name)) = lhs.split_once('.')
+        {
+            let mid = mod_id.trim();
+            let kname = key_name.trim();
+            let kval = val.trim();
+            if !mid.is_empty() && !kname.is_empty() && !kval.is_empty() {
+                out.keys
+                    .entry(mid.to_owned())
+                    .or_default()
+                    .insert(kname.to_owned(), kval.to_owned());
+            }
+        }
+    }
+    out
+}
+
+pub fn set_wasm_memory_cap(game_dir: &Path, cap_mib: Option<u32>) -> Result<(), String> {
+    let (states, others) = read_mods_txt(game_dir);
+    let mut kept: Vec<String> = others
+        .into_iter()
+        .filter(|l| !l.trim().starts_with("wasm.memory_cap_mib:"))
+        .collect();
+    if let Some(cap) = cap_mib {
+        kept.push(format!("wasm.memory_cap_mib:{}", cap.clamp(1, 4096)));
+    }
+    write_mods_txt(game_dir, &states, &kept)
+}
+
+pub fn set_mod_keybind(
+    game_dir: &Path,
+    mod_id: &str,
+    key_name: &str,
+    key_code: &str,
+) -> Result<(), String> {
+    let mid = mod_id.trim();
+    let kname = key_name.trim();
+    let kval = key_code.trim();
+    if mid.is_empty() || kname.is_empty() || kval.is_empty() {
+        return Err("Mod ID, key name, and key binding cannot be empty.".to_owned());
+    }
+    let prefix = format!("key.{mid}.{kname}:");
+    let (states, others) = read_mods_txt(game_dir);
+    let mut kept: Vec<String> = others
+        .into_iter()
+        .filter(|l| !l.trim().starts_with(&prefix))
+        .collect();
+    kept.push(format!("{prefix}{kval}"));
+    write_mods_txt(game_dir, &states, &kept)
+}
+
+pub fn remove_mod_keybind(game_dir: &Path, mod_id: &str, key_name: &str) -> Result<(), String> {
+    let prefix = format!("key.{}.{}:", mod_id.trim(), key_name.trim());
+    let (states, others) = read_mods_txt(game_dir);
+    let kept: Vec<String> = others
+        .into_iter()
+        .filter(|l| !l.trim().starts_with(&prefix))
+        .collect();
+    write_mods_txt(game_dir, &states, &kept)
+}
+
+/// Discovers per-mod config files in `<game_dir>/config/` or `<game_dir>/.horizon-mod-data/<mod_id>/`.
+pub fn discover_mod_config_files(game_dir: &Path, mod_id: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let id_lower = mod_id.trim().to_ascii_lowercase();
+    if id_lower.is_empty() {
+        return out;
+    }
+    let mod_data = game_dir.join(".horizon-mod-data").join(mod_id);
+    if let Ok(rd) = fs::read_dir(&mod_data) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                out.push(p);
+            }
+        }
+    }
+    let config_dir = game_dir.join("config");
+    if let Ok(rd) = fs::read_dir(&config_dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            let name = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if p.is_file() && (name == id_lower || name.starts_with(&format!("{id_lower}.")) || name.starts_with(&format!("{id_lower}_")) || name.starts_with(&format!("{id_lower}-"))) {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
 }
 
 pub fn sanitize_username(username: &str) -> String {
@@ -2898,6 +3059,18 @@ pub fn launch_horizon_client(opts: &LaunchOptions) -> Result<std::process::Child
     );
     let mut cmd = Command::new(&opts.build.client_exe);
     cmd.args(&args);
+    cmd.current_dir(&opts.game_dir);
+    cmd.env("HORIZON_HOME", &opts.game_dir);
+    cmd.env("HORIZON_TELEMETRY_URL", "off");
+    cmd.env_remove("HORIZON_ACCOUNT_SESSIONS");
+    for key in [
+        "LIBGL_ALWAYS_SOFTWARE",
+        "GALLIUM_DRIVER",
+        "WEBKIT_DISABLE_DMABUF_RENDERER",
+        "WEBKIT_DISABLE_COMPOSITING_MODE",
+    ] {
+        cmd.env_remove(key);
+    }
     if let Some(skin) = opts.skin_path.as_deref()
         && skin.is_file()
     {
@@ -2921,35 +3094,30 @@ pub fn launch_horizon_client(opts: &LaunchOptions) -> Result<std::process::Child
     if opts.disable_hdr {
         cmd.env("HORIZON_HDR_OUTPUT", "0");
     }
-    if let Some(parent) = opts.build.client_exe.parent() {
-        cmd.current_dir(parent);
-    }
+    // Detach stdio completely: HorizonOffline is a GUI subsystem app with no console, and
+    // inheriting closed/invalid handles into horizon-client + its holder child can stall startup.
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CREATE_NO_WINDOW | ABOVE_NORMAL_PRIORITY_CLASS);
+        // Avoid ABOVE_NORMAL_PRIORITY_CLASS so Horizon never starves Windows DWM/compositor
+        // while initializing its GPU swapchain (which caused intermittent "Not Responding" hangs).
+        cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd.spawn()
         .map_err(|e| format!("Failed to start {}: {e}", opts.build.client_exe.display()))
 }
 
-/// Removes all locally installed Horizon engine folders (`%APPDATA%\horizon-offline\engine`,
-/// bundled `{app}\horizon` if writable, and `%APPDATA%\horizon-launcher\versions\*`) so the user
-/// can start fresh or reclaim disk space. Never touches world saves, mods, or skins.
-pub fn delete_all_engines(app_dir: &Path) -> Result<usize, String> {
+/// Removes all locally installed Horizon engine folders (`%APPDATA%\horizon-offline\engine`
+/// and `%APPDATA%\horizon-launcher\versions\*`) so the user can start fresh or reclaim disk space.
+/// Never touches world saves, mods, or skins.
+pub fn delete_all_engines(_app_dir: &Path) -> Result<usize, String> {
     let mut removed = 0usize;
     let mut errors = Vec::new();
 
-    let exe_name = if cfg!(windows) {
-        "horizon-client.exe"
-    } else {
-        "horizon-client"
-    };
     let mut targets: Vec<PathBuf> = vec![default_engine_dir()];
-    let bundled = app_dir.join("horizon");
-    if bundled.is_dir() && bundled.join(exe_name).is_file() {
-        targets.push(bundled);
-    }
     if let Some(root) = user_data_root() {
         let versions_dir = root.join("horizon-launcher").join("versions");
         if let Ok(rd) = fs::read_dir(&versions_dir) {
@@ -3160,12 +3328,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("horizon_offline_args_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let build = HorizonBuild {
-            label: "Bundled".to_owned(),
+            label: "Installed".to_owned(),
             root: dir.clone(),
             client_exe: dir.join("horizon-client.exe"),
             prepare_exe: None,
             resources_dir: Some(dir.join("res")),
-            kind: "bundled".to_owned(),
+            kind: "downloaded".to_owned(),
             mc_version: None,
         };
         assert_eq!(build.target_mc_version(), PINNED_MC_VERSION);
@@ -3250,11 +3418,9 @@ mod tests {
             zp
         };
         let z264 = make_wrapped_zip("horizon-windows-x64.zip", "horizon-windows-x64/", "26.4");
-        let _z263 = make_wrapped_zip("horizon-engine-26.3.zip", "", "26.3");
-        let catalog = discover_local_engine_zips(&root);
-        assert_eq!(catalog.len(), 2);
-        assert_eq!(catalog[0].mc_version.as_deref(), Some("26.4"));
-        assert_eq!(catalog[1].mc_version.as_deref(), Some("26.3"));
+        let z263 = make_wrapped_zip("horizon-engine-26.3.zip", "", "26.3");
+        assert_eq!(inspect_engine_zip(&z264), Some(Some("26.4".to_owned())));
+        assert_eq!(inspect_engine_zip(&z263), Some(Some("26.3".to_owned())));
 
         let engines = root.join("engine");
         let cancel = std::sync::atomic::AtomicBool::new(false);
@@ -3293,13 +3459,23 @@ mod tests {
         assert!(!mods[0].enabled);
 
         set_mod_enabled(&dir, "demo", true).unwrap();
+        set_wasm_memory_cap(&dir, Some(512)).unwrap();
+        set_mod_keybind(&dir, "demo", "zoom", "key.keyboard.c").unwrap();
         let (states, _) = read_mods_txt(&dir);
         assert_eq!(states.get("demo"), Some(&true));
+        let rt = read_mod_runtime_settings(&dir);
+        assert_eq!(rt.wasm_memory_cap_mib, Some(512));
+        assert_eq!(
+            rt.keys.get("demo").and_then(|m| m.get("zoom")).map(String::as_str),
+            Some("key.keyboard.c")
+        );
+        remove_mod_keybind(&dir, "demo", "zoom").unwrap();
+        assert!(read_mod_runtime_settings(&dir).keys.get("demo").is_none());
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn discover_bundled_horizon_engine() {
+    fn discover_ignores_bundled_engine_folder() {
         let dir = std::env::temp_dir().join(format!("horizon_offline_disc_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let bundled = dir.join("horizon");
@@ -3311,8 +3487,43 @@ mod tests {
         };
         fs::write(bundled.join(exe_name), b"").unwrap();
         let builds = discover_horizon_builds("", &dir);
-        assert!(builds.iter().any(|b| b.kind == "bundled" && b.root == bundled));
+        assert!(!builds.iter().any(|b| b.kind == "bundled" || b.root == bundled));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_official_dist_releases_extracts_real_sdk_version() {
+        let payload = r#"{
+            "bases": ["https://dl.playhorizon.dev/{tag}/{file}"],
+            "tags": [
+                {"tag": "launcher@0.2.110", "title": "Horizon launcher", "files": [{"name": "horizon-launcher-windows-x64.zip", "size": 100}]},
+                {"tag": "nightly-2026-12-13-7ec3f5b", "title": "Nightly 2026-12-13 · 7ec3f5b", "files": [
+                    {"name": "horizon-windows-x64.zip", "size": 45000000},
+                    {"name": "horizon-macos-arm64.zip", "size": 44000000},
+                    {"name": "sdk.json", "size": 1000}
+                ]}
+            ]
+        }"#;
+        const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let bytes = payload.as_bytes();
+        let mut b64 = String::new();
+        for chunk in bytes.chunks(3) {
+            let b0 = chunk[0] as u32;
+            let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+            let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            b64.push(TABLE[((n >> 18) & 63) as usize] as char);
+            b64.push(TABLE[((n >> 12) & 63) as usize] as char);
+            b64.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
+            b64.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+        }
+        let env = format!(r#"{{"payload":"{b64}","signatures":[]}}"#);
+        let items = parse_official_dist_releases_with(&env, |_, _| Some("26.3".to_owned())).unwrap();
+        if cfg!(any(windows, target_os = "macos")) {
+            assert_eq!(items.len(), 1);
+            assert!(items[0].title.contains("Official Horizon 26.3"));
+            assert_eq!(items[0].mc_version.as_deref(), Some("26.3"));
+        }
     }
 
     #[test]
