@@ -155,11 +155,14 @@ fn query_server_status(
         Ok(out) => {
             let text = String::from_utf8_lossy(&out.stdout);
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
-                let running = v
-                    .get("running")
-                    .or_else(|| v.get("up"))
-                    .and_then(|b| b.as_bool())
-                    .unwrap_or(out.status.success());
+                let running = if let Some(phase) = v.get("phase").and_then(|s| s.as_str()) {
+                    matches!(phase, "running" | "starting" | "online" | "ready")
+                } else {
+                    v.get("running")
+                        .or_else(|| v.get("up"))
+                        .and_then(|b| b.as_bool())
+                        .unwrap_or(false)
+                };
                 let tps = v.get("tps").and_then(|n| n.as_f64());
                 let players = v
                     .get("players")
