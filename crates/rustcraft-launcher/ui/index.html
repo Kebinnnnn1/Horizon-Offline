@@ -1094,23 +1094,27 @@
         <div class="card card-warm">
           <div class="between">
             <div>
-              <div class="eyebrow">[ PLAYIT.GG TUNNEL ]</div>
-              <h3 style="font-size: 16px; font-weight: 800;">Public Hosting (No Port Forwarding)</h3>
+              <div class="eyebrow eyebrow-accent">[ PLAYIT.GG TUNNEL ]</div>
+              <h3 style="font-size: 16px; font-weight: 600;">Public Hosting (No Port Forwarding)</h3>
             </div>
             <span class="badge badge-muted" id="playitBadge"><span class="dot"></span>Offline</span>
           </div>
-          <p class="section-sub" style="margin-top: 6px;">Expose your local Horizon server safely to friends anywhere via Playit.gg.</p>
-          <div id="playitAddressBox" style="display: none; margin-top: 10px; background: #fff; border: 1px solid var(--primary-soft-border); padding: 9px 12px; border-radius: 10px;" class="between">
-            <span class="mono" style="font-weight: 700; font-size: 13px; color: var(--primary);" id="playitAddressText"></span>
-            <button class="btn btn-soft btn-sm" onclick="copyText(document.getElementById('playitAddressText').textContent)">Copy</button>
+          <p class="section-sub" id="playitSummaryText" style="margin-top: 6px;">Expose your local Horizon server safely to friends anywhere via Playit.gg.</p>
+
+          <div class="row mt-12" style="gap: 6px;">
+            <input class="input mono" id="cfgPlayitAddr" style="flex: 1; font-size: 12.5px;" placeholder="Paste your tunnel address (e.g. name.gl.joinmc.link)" />
+            <button class="btn btn-secondary btn-sm" onclick="copyPlayitAddress()">Copy</button>
           </div>
+
           <div id="playitClaimBox" style="display: none; margin-top: 10px;">
             <button class="btn btn-primary btn-sm" id="btnOpenPlayitClaim">Open Playit.gg Claim Link ↗</button>
           </div>
-          <div class="row mt-12">
+          <div class="row mt-12" style="gap: 7px;">
             <button class="btn btn-soft btn-sm" id="btnPlayitInstall">Install Playit.gg</button>
             <button class="btn btn-primary btn-sm" id="btnPlayitStart">Start Tunnel</button>
             <button class="btn btn-danger btn-sm" id="btnPlayitStop" style="display: none;">Stop Tunnel</button>
+            <button class="btn btn-soft btn-sm" id="btnPlayitClaim" style="display: none;" onclick="claimPlayitAgent()">Claim Agent</button>
+            <button class="btn btn-secondary btn-sm" onclick="api('open_url', {url: 'https://playit.gg/account/tunnels'})">Dashboard ↗</button>
             <button class="btn btn-secondary btn-sm" onclick="togglePlayitLogs()">Logs</button>
           </div>
           <div class="progress-wrap" id="playitProgressWrap">
@@ -1715,9 +1719,12 @@
     document.getElementById("cfgWidth").value = c.width || 1280;
     document.getElementById("cfgHeight").value = c.height || 720;
     document.getElementById("chOp").value = name;
+    const pa = document.getElementById("cfgPlayitAddr");
+    if (pa && c.playit_address && !pa.value) pa.value = c.playit_address;
   }
 
   async function saveSettings(silent = false) {
+    const pa = document.getElementById("cfgPlayitAddr");
     const updated = {
       ...state.config,
       player_name: document.getElementById("cfgPlayerName").value.trim() || "RustPlayer",
@@ -1727,6 +1734,7 @@
       server_jar_path: document.getElementById("cfgServerJar").value.trim() || null,
       width: parseInt(document.getElementById("cfgWidth").value, 10) || 1280,
       height: parseInt(document.getElementById("cfgHeight").value, 10) || 720,
+      playit_address: pa ? (pa.value.trim() || null) : (state.config.playit_address || null),
     };
     state.config = await api("save_config", updated);
     syncConfigUI();
@@ -2351,16 +2359,19 @@
   function renderPlayit() {
     const p = state.playit || {};
     const badge = document.getElementById("playitBadge");
+    const summary = document.getElementById("playitSummaryText");
     const installBtn = document.getElementById("btnPlayitInstall");
     const startBtn = document.getElementById("btnPlayitStart");
     const stopBtn = document.getElementById("btnPlayitStop");
-    const addrBox = document.getElementById("playitAddressBox");
+    const claimBtn = document.getElementById("btnPlayitClaim");
     const claimBox = document.getElementById("playitClaimBox");
     const logsBox = document.getElementById("playitLogsBox");
+    const addrInput = document.getElementById("cfgPlayitAddr");
 
     installBtn.style.display = p.installed ? "none" : "inline-flex";
     startBtn.style.display = p.installed && !p.running ? "inline-flex" : "none";
     stopBtn.style.display = p.running ? "inline-flex" : "none";
+    claimBtn.style.display = p.installed && !p.secret_configured ? "inline-flex" : "none";
 
     if (p.running) {
       badge.className = "badge badge-success";
@@ -2373,14 +2384,15 @@
       badge.innerHTML = '<span class="dot"></span>Not Installed';
     }
 
-    if (p.tunnel_address) {
-      addrBox.style.display = "flex";
-      document.getElementById("playitAddressText").textContent = p.tunnel_address;
-    } else {
-      addrBox.style.display = "none";
+    if (p.status_summary) {
+      summary.textContent = p.status_summary + " — Point your Playit tunnel to 127.0.0.1:25565 (Minecraft Java).";
     }
 
-    if (p.claim_url && !p.tunnel_address) {
+    if (p.tunnel_address && addrInput && !addrInput.value) {
+      addrInput.value = p.tunnel_address;
+    }
+
+    if (p.claim_url && !p.secret_configured) {
       claimBox.style.display = "block";
       document.getElementById("btnOpenPlayitClaim").onclick = () => api("open_url", { url: p.claim_url });
     } else {
@@ -2391,6 +2403,21 @@
       logsBox.textContent = p.logs.join("\n");
       logsBox.scrollTop = logsBox.scrollHeight;
     }
+  }
+
+  document.getElementById("cfgPlayitAddr").addEventListener("change", () => saveSettings(true));
+  function copyPlayitAddress() {
+    const v = document.getElementById("cfgPlayitAddr").value.trim();
+    if (!v) return toast("Paste your Playit.gg tunnel address from Dashboard first", true);
+    copyText(v);
+  }
+  async function claimPlayitAgent() {
+    try {
+      const res = await api("playit_claim");
+      if (res.state) state.playit = res.state;
+      renderPlayit();
+      toast("Opened Playit.gg claim link in browser");
+    } catch (e) { toast(e.message, true); }
   }
 
   function togglePlayitLogs() {
@@ -2405,7 +2432,10 @@
       renderPlayit();
       toast("Playit.gg agent installed!");
     } catch (e) { toast(e.message, true); }
-    finally { stopTaskPoll(); }
+    finally {
+      stopTaskPoll();
+      document.getElementById("playitProgressWrap").classList.remove("visible");
+    }
   });
 
   document.getElementById("btnPlayitStart").addEventListener("click", async () => {

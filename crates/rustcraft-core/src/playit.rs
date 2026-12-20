@@ -17,6 +17,10 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 pub struct PlayitState {
     pub installed: bool,
     pub running: bool,
+    pub service_mode: bool,
+    pub secret_configured: bool,
+    pub version: Option<String>,
+    pub status_summary: String,
     pub claim_url: Option<String>,
     pub tunnel_address: Option<String>,
     pub logs: Vec<String>,
@@ -34,17 +38,52 @@ impl PlayitManager {
             child: Mutex::new(None),
             state: Arc::new(Mutex::new(PlayitState {
                 installed,
-                running: false,
-                claim_url: None,
-                tunnel_address: None,
-                logs: Vec::new(),
+                status_summary: if installed {
+                    "Playit.gg agent installed".to_string()
+                } else {
+                    "Not installed".to_string()
+                },
+                ..Default::default()
             })),
         }
     }
 
+    /// Queries `playit.exe status` (Playit 2.1.x service IPC) and merges with standalone child state.
     pub fn snapshot(&self, paths: &RustCraftPaths) -> PlayitState {
+        let exe = paths.playit_exe();
+        let installed = exe.exists();
         let mut st = self.state.lock().unwrap().clone();
-        st.installed = paths.playit_exe().exists();
+        st.installed = installed;
+
+        if !installed {
+            st.running = false;
+            st.status_summary = "Not installed".to_string();
+            return st;
+        }
+
+        // Check Playit 2.1.x service status via `playit.exe status`
+        if let Some(svc) = query_playit_service_status(&exe) {
+            st.service_mode = true;
+            st.running = svc.running;
+            st.secret_configured = svc.secret_configured;
+            st.version = svc.version;
+            st.status_summary = svc.summary;
+            if let Ok(mut guard) = self.state.lock() {
+                guard.service_mode = st.service_mode;
+                guard.running = st.running;
+                guard.secret_configured = st.secret_configured;
+                guard.version = st.version.clone();
+                guard.status_summary = st.status_summary.clone();
+            }
+        } else {
+            st.service_mode = false;
+            if st.running {
+                st.status_summary = "Standalone Playit agent running".to_string();
+            } else {
+                st.status_summary = "Stopped (click Start Tunnel)".to_string();
+            }
+        }
+
         st
     }
 
@@ -108,6 +147,40 @@ impl PlayitManager {
             return Err("Playit.gg agent not installed. Click 'Install Playit.gg' first.".to_string());
         }
 
+        // 1. If Playit 2.1.x playitd service is present, use `playit.exe start`
+        if let Some(svc) = query_playit_service_status(&exe) {
+            if svc.running {
+                if let Ok(mut st) = self.state.lock() {
+                    st.running = true;
+                    st.logs.push("Playit.gg service (playitd) is already running.".to_string());
+                }
+                return Ok(());
+            }
+            let mut cmd = Command::new(&exe);
+            cmd.arg("start").stdout(Stdio::piped()).stderr(Stdio::piped());
+            #[cfg(windows)]
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            if let Ok(out) = cmd.output() {
+                let msg = format!(
+                    "{} {}",
+                    String::from_utf8_lossy(&out.stdout).trim(),
+                    String::from_utf8_lossy(&out.stderr).trim()
+                )
+                .trim()
+                .to_string();
+                if let Ok(mut st) = self.state.lock() {
+                    if !msg.is_empty() {
+                        st.logs.push(msg);
+                    }
+                    st.logs.push("Started Playit.gg service (playitd).".to_string());
+                }
+                if out.status.success() {
+                    return Ok(());
+                }
+            }
+        }
+
+        // 2. Otherwise spawn standalone playit.exe --stdout
         let mut guard = self.child.lock().unwrap();
         if guard.is_some() {
             return Ok(());
@@ -132,7 +205,7 @@ impl PlayitManager {
         {
             let mut st = self.state.lock().unwrap();
             st.running = true;
-            st.logs.push("Starting Playit.gg tunnel agent...".to_string());
+            st.logs.push("Started standalone Playit.gg tunnel agent.".to_string());
         }
 
         if let Some(out) = stdout {
@@ -161,17 +234,121 @@ impl PlayitManager {
         Ok(())
     }
 
-    pub fn stop(&self) -> Result<(), String> {
+    pub fn stop(&self, paths: &RustCraftPaths) -> Result<(), String> {
         let mut guard = self.child.lock().unwrap();
         if let Some(mut child) = guard.take() {
             let _ = child.kill();
             let _ = child.wait();
         }
+        drop(guard);
+
+        let exe = paths.playit_exe();
+        if exe.exists() {
+            if let Some(svc) = query_playit_service_status(&exe) {
+                if svc.running {
+                    let mut cmd = Command::new(&exe);
+                    cmd.arg("stop").stdout(Stdio::piped()).stderr(Stdio::piped());
+                    #[cfg(windows)]
+                    cmd.creation_flags(CREATE_NO_WINDOW);
+                    let _ = cmd.output();
+                }
+            }
+        }
+
         let mut st = self.state.lock().unwrap();
         st.running = false;
         st.logs.push("Playit.gg tunnel stopped.".to_string());
         Ok(())
     }
+
+    /// Generates a fresh Playit.gg claim URL via `playit.exe claim generate` + `claim url`.
+    pub fn generate_claim_url(&self, paths: &RustCraftPaths) -> Result<String, String> {
+        let exe = paths.playit_exe();
+        if !exe.exists() {
+            return Err("Install Playit.gg first.".to_string());
+        }
+        let mut gen_cmd = Command::new(&exe);
+        gen_cmd.args(["claim", "generate"]).stdout(Stdio::piped()).stderr(Stdio::piped());
+        #[cfg(windows)]
+        gen_cmd.creation_flags(CREATE_NO_WINDOW);
+        let gen_out = gen_cmd.output().map_err(|e| e.to_string())?;
+        let code = String::from_utf8_lossy(&gen_out.stdout).trim().to_string();
+        if code.is_empty() {
+            return Err("Could not generate claim code.".to_string());
+        }
+
+        let mut url_cmd = Command::new(&exe);
+        url_cmd.args(["claim", "url", &code]).stdout(Stdio::piped()).stderr(Stdio::piped());
+        #[cfg(windows)]
+        url_cmd.creation_flags(CREATE_NO_WINDOW);
+        let url_out = url_cmd.output().map_err(|e| e.to_string())?;
+        let url = String::from_utf8_lossy(&url_out.stdout).trim().to_string();
+        if url.starts_with("http") {
+            if let Ok(mut st) = self.state.lock() {
+                st.claim_url = Some(url.clone());
+                st.logs.push(format!("Generated claim URL: {}", url));
+            }
+            Ok(url)
+        } else {
+            Err("Could not construct claim URL.".to_string())
+        }
+    }
+}
+
+struct ServiceStatus {
+    running: bool,
+    secret_configured: bool,
+    version: Option<String>,
+    summary: String,
+}
+
+fn query_playit_service_status(exe: &std::path::Path) -> Option<ServiceStatus> {
+    let mut cmd = Command::new(exe);
+    cmd.arg("status").stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let out = cmd.output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    if !text.contains("playit service status") && !text.contains("Phase:") {
+        return None;
+    }
+
+    let mut running = false;
+    let mut secret_configured = false;
+    let mut version = None;
+    let mut uptime_secs: Option<u64> = None;
+
+    for line in text.lines() {
+        let t = line.trim();
+        if let Some(v) = t.strip_prefix("Phase:") {
+            running = v.trim().eq_ignore_ascii_case("running");
+        } else if let Some(v) = t.strip_prefix("Secret configured:") {
+            secret_configured = v.trim().eq_ignore_ascii_case("true");
+        } else if let Some(v) = t.strip_prefix("Version:") {
+            version = Some(v.trim().to_string());
+        } else if let Some(v) = t.strip_prefix("Uptime:") {
+            uptime_secs = v.split_whitespace().next().and_then(|n| n.parse::<u64>().ok());
+        }
+    }
+
+    let summary = if running {
+        let up = uptime_secs
+            .map(|s| format!(" • up {}m", (s / 60).max(1)))
+            .unwrap_or_default();
+        let ver = version.as_deref().map(|v| format!("v{}", v)).unwrap_or_default();
+        let linked = if secret_configured { "Linked" } else { "Needs Claim" };
+        format!("Playit {} • {}{}", ver, linked, up).trim().to_string()
+    } else {
+        "Playit service stopped".to_string()
+    };
+
+    Some(ServiceStatus {
+        running,
+        secret_configured,
+        version,
+        summary,
+    })
 }
 
 fn ingest_playit_line(state_arc: &Arc<Mutex<PlayitState>>, line: &str) {
@@ -185,7 +362,6 @@ fn ingest_playit_line(state_arc: &Arc<Mutex<PlayitState>>, line: &str) {
         }
         st.logs.push(trimmed.to_string());
 
-        // Extract claim URL like https://playit.gg/claim/xxxxxxxx
         for token in trimmed.split_whitespace() {
             let clean = token.trim_matches(|c: char| c == '"' || c == '\'' || c == ',' || c == ')' || c == '(');
             if clean.starts_with("https://playit.gg/claim/") {

@@ -249,14 +249,14 @@ fn main() -> wry::Result<()> {
                 let _ = window.drag_window();
             }
             Event::UserEvent(UserEvent::WinClose) => {
-                let _ = state.playit.stop();
+                let _ = state.playit.stop(&state.paths);
                 *control_flow = ControlFlow::Exit;
             }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                let _ = state.playit.stop();
+                let _ = state.playit.stop(&state.paths);
                 *control_flow = ControlFlow::Exit;
             }
             _ => {}
@@ -717,9 +717,15 @@ fn handle_api(state: &Arc<AppState>, cmd: &str, payload: &Value) -> Result<Value
             Ok(json!(state.playit.snapshot(&state.paths)))
         }
         "playit_stop" => {
-            state.playit.stop()?;
+            state.playit.stop(&state.paths)?;
             push_log(state, "info", "playit", "Playit.gg tunnel stopped.");
             Ok(json!(state.playit.snapshot(&state.paths)))
+        }
+        "playit_claim" => {
+            let url = state.playit.generate_claim_url(&state.paths)?;
+            let _ = open::that(&url);
+            push_log(state, "ok", "playit", format!("Opened Playit.gg claim link: {}", url));
+            Ok(json!({ "url": url, "state": state.playit.snapshot(&state.paths) }))
         }
         "playit_status" => Ok(json!(state.playit.snapshot(&state.paths))),
         "allow_firewall" => {

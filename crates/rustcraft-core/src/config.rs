@@ -17,6 +17,8 @@ pub struct LauncherConfig {
     pub firewall_allowed: bool,
     #[serde(default)]
     pub skin_path: Option<String>,
+    #[serde(default)]
+    pub playit_address: Option<String>,
 }
 
 impl Default for LauncherConfig {
@@ -34,6 +36,7 @@ impl Default for LauncherConfig {
             close_on_launch: false,
             firewall_allowed: false,
             skin_path: None,
+            playit_address: None,
         }
     }
 }
