@@ -1,35 +1,39 @@
-scoreboard players set @a vm_m_coal 0
-scoreboard players set @a vm_m_dcoal 0
-scoreboard players set @a vm_m_iron 0
-scoreboard players set @a vm_m_diron 0
-scoreboard players set @a vm_m_cop 0
-scoreboard players set @a vm_m_dcop 0
-scoreboard players set @a vm_m_gold 0
-scoreboard players set @a vm_m_dgold 0
-scoreboard players set @a vm_m_red 0
-scoreboard players set @a vm_m_dred 0
-scoreboard players set @a vm_m_lap 0
-scoreboard players set @a vm_m_dlap 0
-scoreboard players set @a vm_m_dia 0
-scoreboard players set @a vm_m_ddia 0
-scoreboard players set @a vm_m_em 0
-scoreboard players set @a vm_m_dem 0
-scoreboard players set @a vm_m_ngold 0
-scoreboard players set @a vm_m_nquar 0
-scoreboard players set @a vm_m_deb 0
-scoreboard players set @a vm_m_oak 0
-scoreboard players set @a vm_m_spruce 0
-scoreboard players set @a vm_m_birch 0
-scoreboard players set @a vm_m_jungle 0
-scoreboard players set @a vm_m_acacia 0
-scoreboard players set @a vm_m_darkoak 0
-scoreboard players set @a vm_m_mangrove 0
-scoreboard players set @a vm_m_cherry 0
-scoreboard players set @a vm_m_crimson 0
-scoreboard players set @a vm_m_warped 0
-scoreboard players set @a vm_m_stone 0
-scoreboard players set @a vm_m_deep 0
-scoreboard players set @a vm_m_nether 0
-scoreboard players set @a vm_m_dirt 0
-scoreboard players set @a vm_m_gravel 0
-scoreboard players set @a vm_m_sand 0
+scoreboard players reset @a vm_m_coal
+scoreboard players reset @a vm_m_dcoal
+scoreboard players reset @a vm_m_iron
+scoreboard players reset @a vm_m_diron
+scoreboard players reset @a vm_m_cop
+scoreboard players reset @a vm_m_dcop
+scoreboard players reset @a vm_m_gold
+scoreboard players reset @a vm_m_dgold
+scoreboard players reset @a vm_m_red
+scoreboard players reset @a vm_m_dred
+scoreboard players reset @a vm_m_lap
+scoreboard players reset @a vm_m_dlap
+scoreboard players reset @a vm_m_dia
+scoreboard players reset @a vm_m_ddia
+scoreboard players reset @a vm_m_em
+scoreboard players reset @a vm_m_dem
+scoreboard players reset @a vm_m_ngold
+scoreboard players reset @a vm_m_nquar
+scoreboard players reset @a vm_m_deb
+scoreboard players reset @a vm_m_oak
+scoreboard players reset @a vm_m_spruce
+scoreboard players reset @a vm_m_birch
+scoreboard players reset @a vm_m_jungle
+scoreboard players reset @a vm_m_acacia
+scoreboard players reset @a vm_m_darkoak
+scoreboard players reset @a vm_m_mangrove
+scoreboard players reset @a vm_m_cherry
+scoreboard players reset @a vm_m_crimson
+scoreboard players reset @a vm_m_warped
+scoreboard players reset @a vm_m_stone
+scoreboard players reset @a vm_m_deep
+scoreboard players reset @a vm_m_nether
+scoreboard players reset @a vm_m_dirt
+scoreboard players reset @a vm_m_gravel
+scoreboard players reset @a vm_m_sand
+scoreboard players reset @a vm_m_tuff
+scoreboard players reset @a vm_m_gran
+scoreboard players reset @a vm_m_dior
+scoreboard players reset @a vm_m_and

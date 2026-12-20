@@ -1,0 +1,16 @@
+execute positioned ^-1 ^0 ^ if block ~ ~ ~ #veinminer:tunnelable run setblock ~ ~ ~ air destroy
+execute positioned ^0 ^0 ^ if block ~ ~ ~ #veinminer:tunnelable run setblock ~ ~ ~ air destroy
+execute positioned ^1 ^0 ^ if block ~ ~ ~ #veinminer:tunnelable run setblock ~ ~ ~ air destroy
+execute positioned ^2 ^0 ^ if block ~ ~ ~ #veinminer:tunnelable run setblock ~ ~ ~ air destroy
+execute positioned ^-1 ^1 ^ if block ~ ~ ~ #veinminer:tunnelable run setblock ~ ~ ~ air destroy
+execute positioned ^0 ^1 ^ if block ~ ~ ~ #veinminer:tunnelable run setblock ~ ~ ~ air destroy
+execute positioned ^1 ^1 ^ if block ~ ~ ~ #veinminer:tunnelable run setblock ~ ~ ~ air destroy
+execute positioned ^2 ^1 ^ if block ~ ~ ~ #veinminer:tunnelable run setblock ~ ~ ~ air destroy
+execute positioned ^-1 ^2 ^ if block ~ ~ ~ #veinminer:tunnelable run setblock ~ ~ ~ air destroy
+execute positioned ^0 ^2 ^ if block ~ ~ ~ #veinminer:tunnelable run setblock ~ ~ ~ air destroy
+execute positioned ^1 ^2 ^ if block ~ ~ ~ #veinminer:tunnelable run setblock ~ ~ ~ air destroy
+execute positioned ^2 ^2 ^ if block ~ ~ ~ #veinminer:tunnelable run setblock ~ ~ ~ air destroy
+execute positioned ^-1 ^3 ^ if block ~ ~ ~ #veinminer:tunnelable run setblock ~ ~ ~ air destroy
+execute positioned ^0 ^3 ^ if block ~ ~ ~ #veinminer:tunnelable run setblock ~ ~ ~ air destroy
+execute positioned ^1 ^3 ^ if block ~ ~ ~ #veinminer:tunnelable run setblock ~ ~ ~ air destroy
+execute positioned ^2 ^3 ^ if block ~ ~ ~ #veinminer:tunnelable run setblock ~ ~ ~ air destroy

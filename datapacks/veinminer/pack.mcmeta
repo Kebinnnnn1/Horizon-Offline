@@ -3,6 +3,6 @@
     "pack_format": 129,
     "min_format": [129, 0],
     "max_format": [129, 0],
-    "description": "VeinMiner 26.4 — Chain mining & 3x3 tunnel with mode cycling (/trigger vm_cycle)"
+    "description": "VeinMiner 26.4 — 7 Cycling Patterns (Normal, Flat, Tunnels, Stairs) + Clickable Config Menu"
   }
 }

@@ -1,0 +1,1 @@
+execute if block ~ ~ ~ #veinminer:tunnelable run setblock ~ ~ ~ air destroy

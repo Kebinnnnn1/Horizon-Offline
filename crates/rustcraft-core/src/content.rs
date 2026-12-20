@@ -174,6 +174,7 @@ pub fn toggle_content(paths: &RustCraftPaths, kind: &str, file_name: &str) -> Re
     fs::rename(&current, dir.join(new_name)).map_err(|e| format!("Failed to toggle item: {}", e))?;
     if kind == "mod" {
         sync_horizon_mods_txt(&paths.game_dir(), &dir);
+        sync_horizon_mods_txt(&paths.player_dir(), &dir);
     }
     Ok(now_enabled)
 }
@@ -197,6 +198,7 @@ pub fn delete_content(paths: &RustCraftPaths, kind: &str, file_name: &str) -> Re
     };
     if res.is_ok() && kind == "mod" {
         sync_horizon_mods_txt(&paths.game_dir(), &dir);
+        sync_horizon_mods_txt(&paths.player_dir(), &dir);
     }
     res
 }
@@ -223,6 +225,7 @@ pub fn import_content_file(
     fs::copy(source_path, &dest).map_err(|e| format!("Failed to import file: {}", e))?;
     if kind == "mod" {
         sync_horizon_mods_txt(&paths.game_dir(), &dir);
+        sync_horizon_mods_txt(&paths.player_dir(), &dir);
     }
     Ok(file_name)
 }

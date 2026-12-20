@@ -1,2 +1,2 @@
-scoreboard players operation #global vm_budget = @s vm_limit
-execute at @e[type=item,distance=..6,sort=nearest,limit=1] align xyz positioned ~0.5 ~0.5 ~0.5 run function veinminer:flood_log
+scoreboard players operation #vm_cur vm_budget = #vm_cfg vm_max
+execute anchored eyes positioned ^ ^ ^2 run function veinminer:flood_log

@@ -1,22 +1,11 @@
 {
   "values": [
-    "minecraft:stone",
-    "minecraft:cobblestone",
-    "minecraft:deepslate",
-    "minecraft:cobbled_deepslate",
-    "minecraft:granite",
-    "minecraft:diorite",
-    "minecraft:andesite",
-    "minecraft:tuff",
-    "minecraft:netherrack",
-    "minecraft:blackstone",
-    "minecraft:basalt",
-    "minecraft:end_stone",
-    "minecraft:dirt",
-    "minecraft:grass_block",
-    "minecraft:gravel",
-    "minecraft:sand",
-    "minecraft:red_sand",
-    "minecraft:clay"
+    "minecraft:stone", "minecraft:deepslate", "minecraft:cobblestone", "minecraft:cobbled_deepslate",
+    "minecraft:andesite", "minecraft:diorite", "minecraft:granite", "minecraft:tuff",
+    "minecraft:netherrack", "minecraft:basalt", "minecraft:blackstone", "minecraft:end_stone",
+    "minecraft:dirt", "minecraft:grass_block", "minecraft:coarse_dirt", "minecraft:rooted_dirt",
+    "minecraft:gravel", "minecraft:sand", "minecraft:red_sand", "minecraft:sandstone", "minecraft:clay",
+    "minecraft:calcite", "minecraft:dripstone_block", "minecraft:terracotta",
+    "#veinminer:ores", "#veinminer:logs"
   ]
 }

@@ -1,7 +1,6 @@
-# Detect which group was mined this tick
 tag @s remove vm_hit_ore
 tag @s remove vm_hit_log
-tag @s remove vm_hit_tunnel
+tag @s remove vm_hit_any
 
 execute if score @s vm_m_coal matches 1.. run tag @s add vm_hit_ore
 execute if score @s vm_m_dcoal matches 1.. run tag @s add vm_hit_ore
@@ -34,21 +33,27 @@ execute if score @s vm_m_cherry matches 1.. run tag @s add vm_hit_log
 execute if score @s vm_m_crimson matches 1.. run tag @s add vm_hit_log
 execute if score @s vm_m_warped matches 1.. run tag @s add vm_hit_log
 
-execute if score @s vm_m_stone matches 1.. run tag @s add vm_hit_tunnel
-execute if score @s vm_m_deep matches 1.. run tag @s add vm_hit_tunnel
-execute if score @s vm_m_nether matches 1.. run tag @s add vm_hit_tunnel
-execute if score @s vm_m_dirt matches 1.. run tag @s add vm_hit_tunnel
-execute if score @s vm_m_gravel matches 1.. run tag @s add vm_hit_tunnel
-execute if score @s vm_m_sand matches 1.. run tag @s add vm_hit_tunnel
+execute if entity @s[tag=vm_hit_ore] run tag @s add vm_hit_any
+execute if entity @s[tag=vm_hit_log] run tag @s add vm_hit_any
+execute if score @s vm_m_stone matches 1.. run tag @s add vm_hit_any
+execute if score @s vm_m_deep matches 1.. run tag @s add vm_hit_any
+execute if score @s vm_m_nether matches 1.. run tag @s add vm_hit_any
+execute if score @s vm_m_dirt matches 1.. run tag @s add vm_hit_any
+execute if score @s vm_m_gravel matches 1.. run tag @s add vm_hit_any
+execute if score @s vm_m_sand matches 1.. run tag @s add vm_hit_any
+execute if score @s vm_m_tuff matches 1.. run tag @s add vm_hit_any
+execute if score @s vm_m_gran matches 1.. run tag @s add vm_hit_any
+execute if score @s vm_m_dior matches 1.. run tag @s add vm_hit_any
+execute if score @s vm_m_and matches 1.. run tag @s add vm_hit_any
 
-# Mode 1 (VEIN) or Mode 3 (ALL CONNECTED) for ores
+# Dispatch by pattern (1=Normal, 2=Flat, 3=Tunnel 1x1, 4=Tunnel 2x2, 5=Tunnel 5x5, 6=Stairs Up 4x4, 7=Stairs Down 4x4)
 execute if entity @s[tag=vm_hit_ore,scores={vm_mode=1}] run function veinminer:start_ore
-execute if entity @s[tag=vm_hit_ore,scores={vm_mode=3}] run function veinminer:start_ore
-
-# Mode 1 (VEIN) or Mode 3 (ALL CONNECTED) for logs
 execute if entity @s[tag=vm_hit_log,scores={vm_mode=1}] run function veinminer:start_log
-execute if entity @s[tag=vm_hit_log,scores={vm_mode=3}] run function veinminer:start_log
+execute if entity @s[tag=vm_hit_any,scores={vm_mode=2}] run function veinminer:start_flat
+execute if entity @s[tag=vm_hit_any,scores={vm_mode=3..5}] run function veinminer:start_tunnel
+execute if entity @s[tag=vm_hit_any,scores={vm_mode=6..7}] run function veinminer:start_stairs
 
-# Mode 2 (3x3 TUNNEL) or Mode 3 (ALL CONNECTED) for tunnelable blocks
-execute if entity @s[tag=vm_hit_tunnel,scores={vm_mode=2}] run function veinminer:start_tunnel
-execute if entity @s[tag=vm_hit_tunnel,scores={vm_mode=3}] run function veinminer:start_tunnel
+# Set cooldown & merge drops if anything fired
+execute if entity @s[tag=vm_hit_any] run scoreboard players operation @s vm_cd = #vm_cfg vm_cd_cfg
+execute if score #vm_cfg vm_merge matches 1 if entity @s[tag=vm_hit_any] run tp @e[type=item,distance=..10] @s
+execute if score #vm_cfg vm_merge matches 1 if entity @s[tag=vm_hit_any] run tp @e[type=experience_orb,distance=..10] @s

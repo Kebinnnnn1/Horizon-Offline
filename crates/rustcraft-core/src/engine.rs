@@ -520,6 +520,9 @@ pub fn launch_client(
     }
 
     paths.ensure_scaffold().map_err(|e| e.to_string())?;
+    let mods_dir = paths.mods_dir();
+    crate::content::sync_horizon_mods_txt(&paths.game_dir(), &mods_dir);
+    crate::content::sync_horizon_mods_txt(&paths.player_dir(), &mods_dir);
 
     let mut cmd = Command::new(&client_exe);
     cmd.current_dir(paths.game_dir())

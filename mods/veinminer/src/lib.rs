@@ -9,14 +9,13 @@ mod patterns;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 
 use mod_api::{
     self, BlockDropsEvent, BreakBlockEvent, ClientHost, ClientTickPostEvent, Corner, EntityRef,
-    Flow, GameMode, Hooks, IPayloadContext, IPayloadHandler, ItemStack, KeyConflictContext,
-    KeyRegistration, LevelHost, MouseScrollingEvent, PayloadBytes, PayloadHandleError, PayloadId,
-    Registrar, RegistrationContext, RenderGuiPostEvent, ServerHost, LevelTickPostEvent,
-    SettingSpec,
+    Flow, GameMode, Hooks, ItemStack, KeyConflictContext, KeyRegistration, LevelHost,
+    LevelTickPostEvent, MouseScrollingEvent, Registrar, RegistrationContext, RenderGuiPostEvent,
+    ServerChatEvent, ServerHost, SettingSpec,
 };
 
 use crate::patterns::{
@@ -29,7 +28,7 @@ const KEY_ACTIVATE: &str = "activate";
 const KEY_CYCLE: &str = "cycle";
 const DEFAULT_ACTIVATE_KEY: &str = "key.keyboard.r";
 const DEFAULT_CYCLE_KEY: &str = "key.keyboard.g";
-const PAYLOAD_CHANNEL: &str = "veinminer:state";
+const SYNC_PREFIX: &str = "__vm:";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ActivationMode {
@@ -67,62 +66,46 @@ impl Default for SyncedState {
 }
 
 impl SyncedState {
-    fn encode(self) -> Vec<u8> {
+    fn encode_msg(self) -> String {
         let flags = (u8::from(self.active))
             | (u8::from(self.merge_drops) << 1)
             | (u8::from(self.diagonal) << 2);
-        vec![
-            1, // wire format version
+        format!(
+            "{}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+            SYNC_PREFIX,
             flags,
             self.pattern as u8,
             self.max_chain,
             self.tunnel_depth,
             self.stairs_steps,
-            self.cooldown,
-        ]
+            self.cooldown
+        )
     }
 
-    fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() < 7 || bytes[0] != 1 {
+    fn decode_msg(raw: &str) -> Option<Self> {
+        let hex = raw.strip_prefix(SYNC_PREFIX)?;
+        if hex.len() < 12 {
             return None;
         }
-        let flags = bytes[1];
+        let b = |i: usize| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok();
+        let flags = b(0)?;
         Some(Self {
             active: (flags & 1) != 0,
             merge_drops: (flags & 2) != 0,
             diagonal: (flags & 4) != 0,
-            pattern: Pattern::from_u8(bytes[2]),
-            max_chain: bytes[3].clamp(1, 128),
-            tunnel_depth: bytes[4].clamp(1, 16),
-            stairs_steps: bytes[5].clamp(1, 12),
-            cooldown: bytes[6].min(60),
+            pattern: Pattern::from_u8(b(1)?),
+            max_chain: b(2)?.clamp(1, 128),
+            tunnel_depth: b(3)?.clamp(1, 16),
+            stairs_steps: b(4)?.clamp(1, 12),
+            cooldown: b(5)?.min(60),
         })
     }
 }
 
-/// Shared server-side map of each player's latest synced VeinMiner state.
-fn server_states() -> &'static Mutex<HashMap<EntityRef, SyncedState>> {
-    static STATES: OnceLock<Mutex<HashMap<EntityRef, SyncedState>>> = OnceLock::new();
+/// Shared server-side map of each player's latest synced VeinMiner state (keyed by player entity id).
+fn server_states() -> &'static Mutex<HashMap<i32, SyncedState>> {
+    static STATES: OnceLock<Mutex<HashMap<i32, SyncedState>>> = OnceLock::new();
     STATES.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-struct StatePayloadHandler;
-
-impl IPayloadHandler for StatePayloadHandler {
-    fn handle(
-        &self,
-        payload: PayloadBytes,
-        context: &mut dyn IPayloadContext,
-    ) -> Result<(), PayloadHandleError> {
-        if let Ok(player) = context.player()
-            && let Some(state) = SyncedState::decode(&payload.0)
-        {
-            if let Ok(mut map) = server_states().lock() {
-                map.insert(EntityRef::from(player), state);
-            }
-        }
-        Ok(())
-    }
 }
 
 #[derive(Default)]
@@ -291,15 +274,6 @@ impl Hooks for VeinMinerMod {
             SettingSpec::toggle("hud", "veinminer.setting.hud", true)
                 .tooltip("veinminer.setting.hud.tooltip"),
         );
-
-        // Optional raw payload channel for client -> server state sync (never blocks vanilla clients)
-        r.payload_handlers()
-            .registrar("1")
-            .optional()
-            .play_raw(
-                PayloadId(PAYLOAD_CHANNEL.into()),
-                Some(Arc::new(StatePayloadHandler)),
-            );
     }
 
     fn client_tick_post(&self, host: &mut dyn ClientHost, _: &mut ClientTickPostEvent) {
@@ -336,10 +310,7 @@ impl Hooks for VeinMinerMod {
         };
 
         if let Some(state) = to_send {
-            let _ = host.send_payload_to_server(
-                &PayloadId(PAYLOAD_CHANNEL.into()),
-                PayloadBytes(state.encode()),
-            );
+            let _ = host.send_chat(&state.encode_msg());
         }
     }
 
@@ -373,10 +344,7 @@ impl Hooks for VeinMinerMod {
             synced
         };
 
-        let _ = host.send_payload_to_server(
-            &PayloadId(PAYLOAD_CHANNEL.into()),
-            PayloadBytes(to_send.encode()),
-        );
+        let _ = host.send_chat(&to_send.encode_msg());
         Flow::Cancel
     }
 
@@ -425,6 +393,16 @@ impl Hooks for VeinMinerMod {
         );
     }
 
+    fn server_chat(&self, _: &mut dyn ServerHost, event: &mut ServerChatEvent<'_>) -> Flow {
+        if let Some(state) = SyncedState::decode_msg(event.raw_text) {
+            if let Ok(mut map) = server_states().lock() {
+                map.insert(event.player_id, state);
+            }
+            return Flow::Cancel;
+        }
+        Flow::Continue
+    }
+
     fn level_tick_post(&self, _: mod_api::HostSide<'_>, _: &mut LevelTickPostEvent) {
         self.server_tick.fetch_add(1, Ordering::Relaxed);
     }
@@ -446,7 +424,7 @@ impl Hooks for VeinMinerMod {
         let state = server_states()
             .lock()
             .ok()
-            .and_then(|m| m.get(&entity).copied())
+            .and_then(|m| m.get(&(entity.id() as i32)).copied())
             .unwrap_or_else(|| SyncedState {
                 active: player.is_secondary_use_active(host) == Some(true),
                 ..SyncedState::default()

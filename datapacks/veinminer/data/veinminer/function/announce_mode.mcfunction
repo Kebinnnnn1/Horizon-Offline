@@ -1,0 +1,9 @@
+execute if score @s vm_mode matches 1 run tellraw @s [{"text":"[VeinMiner] ","color":"gold","bold":true},{"text":"Pattern: ","color":"gray"},{"text":"Normal","color":"green","bold":true},{"text":" (3D connected vein)","color":"dark_gray"}]
+execute if score @s vm_mode matches 2 run tellraw @s [{"text":"[VeinMiner] ","color":"gold","bold":true},{"text":"Pattern: ","color":"gray"},{"text":"Flat","color":"aqua","bold":true},{"text":" (2D horizontal layer)","color":"dark_gray"}]
+execute if score @s vm_mode matches 3 run tellraw @s [{"text":"[VeinMiner] ","color":"gold","bold":true},{"text":"Pattern: ","color":"gray"},{"text":"Tunnel 1x1","color":"yellow","bold":true},{"text":" (straight bore)","color":"dark_gray"}]
+execute if score @s vm_mode matches 4 run tellraw @s [{"text":"[VeinMiner] ","color":"gold","bold":true},{"text":"Pattern: ","color":"gray"},{"text":"Tunnel 2x2","color":"gold","bold":true},{"text":" (2x2 corridor)","color":"dark_gray"}]
+execute if score @s vm_mode matches 5 run tellraw @s [{"text":"[VeinMiner] ","color":"gold","bold":true},{"text":"Pattern: ","color":"gray"},{"text":"Tunnel 5x5","color":"red","bold":true},{"text":" (5x5 excavation)","color":"dark_gray"}]
+execute if score @s vm_mode matches 6 run tellraw @s [{"text":"[VeinMiner] ","color":"gold","bold":true},{"text":"Pattern: ","color":"gray"},{"text":"Stairs Up 4x4","color":"light_purple","bold":true},{"text":" (ascending staircase)","color":"dark_gray"}]
+execute if score @s vm_mode matches 7 run tellraw @s [{"text":"[VeinMiner] ","color":"gold","bold":true},{"text":"Pattern: ","color":"gray"},{"text":"Stairs Down 4x4","color":"dark_purple","bold":true},{"text":" (descending staircase)","color":"dark_gray"}]
+execute if score @s vm_mode matches 0 run tellraw @s [{"text":"[VeinMiner] ","color":"gold","bold":true},{"text":"Pattern: ","color":"gray"},{"text":"OFF","color":"red","bold":true}]
+function veinminer:show_hud

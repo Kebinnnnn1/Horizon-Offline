@@ -1,0 +1,7 @@
+execute if score @s vm_mode matches 1 run title @s actionbar [{"text":"| ","color":"green","bold":true},{"text":"VeinMiner: ","color":"gray"},{"text":"Normal","color":"green","bold":true}]
+execute if score @s vm_mode matches 2 run title @s actionbar [{"text":"| ","color":"aqua","bold":true},{"text":"VeinMiner: ","color":"gray"},{"text":"Flat","color":"aqua","bold":true}]
+execute if score @s vm_mode matches 3 run title @s actionbar [{"text":"| ","color":"yellow","bold":true},{"text":"VeinMiner: ","color":"gray"},{"text":"Tunnel 1x1","color":"yellow","bold":true}]
+execute if score @s vm_mode matches 4 run title @s actionbar [{"text":"| ","color":"gold","bold":true},{"text":"VeinMiner: ","color":"gray"},{"text":"Tunnel 2x2","color":"gold","bold":true}]
+execute if score @s vm_mode matches 5 run title @s actionbar [{"text":"| ","color":"red","bold":true},{"text":"VeinMiner: ","color":"gray"},{"text":"Tunnel 5x5","color":"red","bold":true}]
+execute if score @s vm_mode matches 6 run title @s actionbar [{"text":"| ","color":"light_purple","bold":true},{"text":"VeinMiner: ","color":"gray"},{"text":"Stairs Up 4x4","color":"light_purple","bold":true}]
+execute if score @s vm_mode matches 7 run title @s actionbar [{"text":"| ","color":"dark_purple","bold":true},{"text":"VeinMiner: ","color":"gray"},{"text":"Stairs Down 4x4","color":"dark_purple","bold":true}]

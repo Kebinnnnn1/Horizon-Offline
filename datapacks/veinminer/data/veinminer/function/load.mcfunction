@@ -1,12 +1,39 @@
 # VeinMiner 26.4 initialization
-scoreboard objectives add vm_mode dummy "VeinMiner Mode"
-scoreboard objectives add vm_limit dummy "VeinMiner Limit"
-scoreboard objectives add vm_cycle trigger "Cycle VeinMiner Mode"
-scoreboard objectives add vm_set_limit trigger "Set VeinMiner Limit"
+scoreboard objectives add vm_mode dummy "VeinMiner Pattern"
+scoreboard objectives add vm_enabled dummy "VeinMiner Enabled"
+scoreboard objectives add vm_cd dummy "VeinMiner Cooldown"
 scoreboard objectives add vm_budget dummy
+scoreboard objectives add vm_step dummy
 scoreboard objectives add vm_ray dummy
+scoreboard objectives add vm_hud_t dummy
 
-# Mined block trackers (ores, logs, tunnelable)
+# Global config objectives (stored on fake player #vm_cfg)
+scoreboard objectives add vm_sneak dummy
+scoreboard objectives add vm_max dummy
+scoreboard objectives add vm_tdepth dummy
+scoreboard objectives add vm_ssteps dummy
+scoreboard objectives add vm_cd_cfg dummy
+scoreboard objectives add vm_merge dummy
+scoreboard objectives add vm_diag dummy
+scoreboard objectives add vm_hud dummy
+
+# Player triggers (non-OP friendly)
+scoreboard objectives add vm_cycle trigger "Cycle Pattern"
+scoreboard objectives add vm_toggle trigger "Toggle VeinMiner"
+scoreboard objectives add vm_menu trigger "VeinMiner Menu"
+scoreboard objectives add vm_set_mode trigger "Select Pattern"
+
+# Default global settings (only set if unset)
+execute unless score #vm_cfg vm_sneak matches 0..2 run scoreboard players set #vm_cfg vm_sneak 1
+execute unless score #vm_cfg vm_max matches 8..128 run scoreboard players set #vm_cfg vm_max 64
+execute unless score #vm_cfg vm_tdepth matches 1..16 run scoreboard players set #vm_cfg vm_tdepth 4
+execute unless score #vm_cfg vm_ssteps matches 1..12 run scoreboard players set #vm_cfg vm_ssteps 4
+execute unless score #vm_cfg vm_cd_cfg matches 0..60 run scoreboard players set #vm_cfg vm_cd_cfg 10
+execute unless score #vm_cfg vm_merge matches 0..1 run scoreboard players set #vm_cfg vm_merge 1
+execute unless score #vm_cfg vm_diag matches 0..1 run scoreboard players set #vm_cfg vm_diag 1
+execute unless score #vm_cfg vm_hud matches 0..1 run scoreboard players set #vm_cfg vm_hud 1
+
+# Mined block trackers
 scoreboard objectives add vm_m_coal minecraft.mined:minecraft.coal_ore
 scoreboard objectives add vm_m_dcoal minecraft.mined:minecraft.deepslate_coal_ore
 scoreboard objectives add vm_m_iron minecraft.mined:minecraft.iron_ore
@@ -44,5 +71,9 @@ scoreboard objectives add vm_m_nether minecraft.mined:minecraft.netherrack
 scoreboard objectives add vm_m_dirt minecraft.mined:minecraft.dirt
 scoreboard objectives add vm_m_gravel minecraft.mined:minecraft.gravel
 scoreboard objectives add vm_m_sand minecraft.mined:minecraft.sand
+scoreboard objectives add vm_m_tuff minecraft.mined:minecraft.tuff
+scoreboard objectives add vm_m_gran minecraft.mined:minecraft.granite
+scoreboard objectives add vm_m_dior minecraft.mined:minecraft.diorite
+scoreboard objectives add vm_m_and minecraft.mined:minecraft.andesite
 
-tellraw @a [{"text":"[VeinMiner] ","color":"gold","bold":true},{"text":"Loaded! Hold ","color":"gray"},{"text":"Shift","color":"white","bold":true},{"text":" while mining. Cycle modes with ","color":"gray"},{"text":"/trigger vm_cycle","color":"yellow"}]
+tellraw @a [{"text":"[VeinMiner] ","color":"gold","bold":true},{"text":"26.4 Loaded! ","color":"white"},{"text":"[Open Menu]","color":"green","bold":true,"click_event":{"action":"run_command","command":"/trigger vm_menu"}},{"text":"  ","color":"gray"},{"text":"[Cycle Pattern]","color":"yellow","bold":true,"click_event":{"action":"run_command","command":"/trigger vm_cycle"}},{"text":"  (OPs: /function veinminer:config)","color":"gray"}]
