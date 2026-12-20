@@ -292,39 +292,71 @@ where
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let mut resp = client
-        .get(url)
-        .send()
-        .map_err(|e| format!("Download failed ({}): {}", url, e))?;
-    if !resp.status().is_success() {
-        return Err(format!("HTTP {} for {}", resp.status(), url));
-    }
-    let total = resp.content_length().unwrap_or(1) as f64;
-    let tmp = dest.with_extension("tmp");
-    let mut file = File::create(&tmp).map_err(|e| e.to_string())?;
-    let mut buf = [0u8; 65536];
-    let mut downloaded = 0u64;
-    let mut last_step = 0u32;
 
-    loop {
-        let n = resp.read(&mut buf).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
+    let mut last_err = String::new();
+    for attempt in 0..4u32 {
+        if attempt > 0 {
+            thread::sleep(std::time::Duration::from_millis(500 * (1 << attempt)));
         }
-        file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-        downloaded += n as u64;
-        let step = ((downloaded as f64 / total) * 20.0) as u32;
-        if step > last_step {
-            last_step = step;
-            on_prog(
-                (downloaded as f64 / total) as f32,
-                downloaded as f64 / 1_048_576.0,
-                total / 1_048_576.0,
-            );
+        let resp_res = client.get(url).send();
+        let mut resp = match resp_res {
+            Ok(r) if r.status().is_success() => r,
+            Ok(r) => {
+                last_err = format!("HTTP {} for {}", r.status(), url);
+                continue;
+            }
+            Err(e) => {
+                last_err = format!("Download failed ({}): {}", url, e);
+                continue;
+            }
+        };
+
+        let total = resp.content_length().unwrap_or(1) as f64;
+        let tmp = dest.with_extension("tmp");
+        let mut file = match File::create(&tmp) {
+            Ok(f) => f,
+            Err(e) => return Err(e.to_string()),
+        };
+        let mut buf = [0u8; 65536];
+        let mut downloaded = 0u64;
+        let mut last_step = 0u32;
+        let mut read_failed = false;
+
+        loop {
+            match resp.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if let Err(e) = file.write_all(&buf[..n]) {
+                        last_err = e.to_string();
+                        read_failed = true;
+                        break;
+                    }
+                    downloaded += n as u64;
+                    let step = ((downloaded as f64 / total) * 20.0) as u32;
+                    if step > last_step {
+                        last_step = step;
+                        on_prog(
+                            (downloaded as f64 / total) as f32,
+                            downloaded as f64 / 1_048_576.0,
+                            total / 1_048_576.0,
+                        );
+                    }
+                }
+                Err(e) => {
+                    last_err = format!("Stream error ({}): {}", url, e);
+                    read_failed = true;
+                    break;
+                }
+            }
         }
+        drop(file);
+        if !read_failed {
+            return fs::rename(&tmp, dest).map_err(|e| e.to_string());
+        }
+        let _ = fs::remove_file(&tmp);
     }
-    drop(file);
-    fs::rename(&tmp, dest).map_err(|e| e.to_string())
+
+    Err(last_err)
 }
 
 fn download_batch_parallel<F>(
@@ -340,18 +372,23 @@ where
     let first_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let total = queue.lock().unwrap().len();
 
+    // Shared pooled HTTPS client with keep-alive and connect timeout (much friendlier to Wi-Fi/ISPs)
+    let shared_client = Arc::new(
+        reqwest::blocking::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .timeout(std::time::Duration::from_secs(90))
+            .pool_max_idle_per_host(6)
+            .build()
+            .map_err(|e| e.to_string())?,
+    );
+
     let mut handles = Vec::new();
-    for _ in 0..workers.min(total.max(1)) {
+    for _ in 0..workers.min(6).min(total.max(1)) {
         let q = Arc::clone(&queue);
         let c = Arc::clone(&completed);
         let err_slot = Arc::clone(&first_err);
+        let client = Arc::clone(&shared_client);
         handles.push(thread::spawn(move || {
-            let Ok(client) = reqwest::blocking::Client::builder()
-                .timeout(std::time::Duration::from_secs(120))
-                .build()
-            else {
-                return;
-            };
             loop {
                 let next = {
                     let mut guard = q.lock().unwrap();
@@ -361,20 +398,36 @@ where
                 if let Some(parent) = dest.parent() {
                     let _ = fs::create_dir_all(parent);
                 }
-                match client.get(&url).send().and_then(|r| r.bytes()) {
-                    Ok(bytes) => {
-                        if let Err(e) = fs::write(&dest, &bytes) {
-                            let mut eg = err_slot.lock().unwrap();
-                            if eg.is_none() {
-                                *eg = Some(e.to_string());
-                            }
-                        }
+
+                let mut succeeded = false;
+                let mut last_err = String::new();
+                for attempt in 0..4u32 {
+                    if attempt > 0 {
+                        thread::sleep(std::time::Duration::from_millis(400 * (1 << attempt)));
                     }
-                    Err(e) => {
-                        let mut eg = err_slot.lock().unwrap();
-                        if eg.is_none() {
-                            *eg = Some(format!("Failed {}: {}", url, e));
-                        }
+                    match client.get(&url).send() {
+                        Ok(resp) if resp.status().is_success() => match resp.bytes() {
+                            Ok(bytes) => {
+                                let tmp = dest.with_extension("tmp");
+                                if fs::write(&tmp, &bytes).and_then(|_| fs::rename(&tmp, &dest)).is_ok() {
+                                    succeeded = true;
+                                    break;
+                                } else {
+                                    let _ = fs::remove_file(&tmp);
+                                    last_err = format!("Failed to write {}", dest.display());
+                                }
+                            }
+                            Err(e) => last_err = format!("Read failed ({}): {}", url, e),
+                        },
+                        Ok(resp) => last_err = format!("HTTP {} for {}", resp.status(), url),
+                        Err(e) => last_err = format!("Failed {}: {}", url, e),
+                    }
+                }
+
+                if !succeeded {
+                    let mut eg = err_slot.lock().unwrap();
+                    if eg.is_none() {
+                        *eg = Some(last_err);
                     }
                 }
                 c.fetch_add(1, Ordering::Relaxed);
