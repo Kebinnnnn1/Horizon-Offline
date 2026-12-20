@@ -172,6 +172,9 @@ pub fn toggle_content(paths: &RustCraftPaths, kind: &str, file_name: &str) -> Re
     };
 
     fs::rename(&current, dir.join(new_name)).map_err(|e| format!("Failed to toggle item: {}", e))?;
+    if kind == "mod" {
+        sync_horizon_mods_txt(&paths.game_dir(), &dir);
+    }
     Ok(now_enabled)
 }
 
@@ -187,11 +190,15 @@ pub fn delete_content(paths: &RustCraftPaths, kind: &str, file_name: &str) -> Re
     if !target.exists() {
         return Err("Item not found".to_string());
     }
-    if target.is_dir() {
+    let res = if target.is_dir() {
         fs::remove_dir_all(target).map_err(|e| e.to_string())
     } else {
         fs::remove_file(target).map_err(|e| e.to_string())
+    };
+    if res.is_ok() && kind == "mod" {
+        sync_horizon_mods_txt(&paths.game_dir(), &dir);
     }
+    res
 }
 
 pub fn import_content_file(
@@ -214,7 +221,85 @@ pub fn import_content_file(
 
     let dest = dir.join(&file_name);
     fs::copy(source_path, &dest).map_err(|e| format!("Failed to import file: {}", e))?;
+    if kind == "mod" {
+        sync_horizon_mods_txt(&paths.game_dir(), &dir);
+    }
     Ok(file_name)
+}
+
+/// Extracts `id = "..."` from a `.hmod` zip's `horizon-mod.toml` (or folder's `horizon-mod.toml`).
+fn extract_hmod_id(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let parse_id = |text: &str| -> Option<String> {
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("id") {
+                let rest = rest.trim_start();
+                if let Some(val) = rest.strip_prefix('=') {
+                    let id = val.trim().trim_matches('"').trim_matches('\'').trim();
+                    if !id.is_empty() {
+                        return Some(id.to_string());
+                    }
+                }
+            }
+        }
+        None
+    };
+
+    if path.is_dir() {
+        let toml = fs::read_to_string(path.join("horizon-mod.toml")).ok()?;
+        return parse_id(&toml);
+    }
+    let file = File::open(path).ok()?;
+    let mut archive = zip::ZipArchive::new(file).ok()?;
+    let mut entry = archive.by_name("horizon-mod.toml").ok()?;
+    let mut text = String::new();
+    entry.read_to_string(&mut text).ok()?;
+    parse_id(&text)
+}
+
+/// Syncs `<base_dir>/horizon-mods.txt` so every enabled `.hmod` in `mods_dir` has `mod.<id>:true`
+/// and every `.disabled` `.hmod` has `mod.<id>:false`, while preserving keybind/other lines.
+pub fn sync_horizon_mods_txt(base_dir: &Path, mods_dir: &Path) {
+    let txt_path = base_dir.join("horizon-mods.txt");
+    let mut preserved: Vec<String> = Vec::new();
+    if let Ok(existing) = fs::read_to_string(&txt_path) {
+        for line in existing.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with("mod.") {
+                continue;
+            }
+            preserved.push(line.to_string());
+        }
+    }
+
+    let mut mod_entries: Vec<(String, bool)> = Vec::new();
+    if let Ok(entries) = fs::read_dir(mods_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let fname = entry.file_name().to_string_lossy().to_string();
+            if fname.starts_with('.') {
+                continue;
+            }
+            let enabled = !fname.ends_with(".disabled");
+            let clean = fname.trim_end_matches(".disabled");
+            if !clean.ends_with(".hmod") && !p.is_dir() {
+                continue;
+            }
+            let id = extract_hmod_id(&p).unwrap_or_else(|| {
+                clean.trim_end_matches(".hmod").to_lowercase()
+            });
+            mod_entries.push((id, enabled));
+        }
+    }
+    mod_entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut out = Vec::new();
+    for (id, enabled) in mod_entries {
+        out.push(format!("mod.{}:{}", id, if enabled { "true" } else { "false" }));
+    }
+    out.extend(preserved);
+    let _ = fs::write(&txt_path, out.join("\n") + if out.is_empty() { "" } else { "\n" });
 }
 
 fn sanitize_name(name: &str) -> Result<String, String> {

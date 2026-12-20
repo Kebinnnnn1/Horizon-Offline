@@ -1,0 +1,22 @@
+{
+  "key.veinminer.activate": "VeinMiner Activate",
+  "key.veinminer.cycle": "VeinMiner Cycle Pattern",
+  "veinminer.setting.activation": "Activation Mode",
+  "veinminer.setting.activation.tooltip": "Hold R while mining, Toggle R on/off, hold Sneak, or Always active.",
+  "veinminer.setting.scroll_cycle": "Scroll to Cycle Patterns",
+  "veinminer.setting.scroll_cycle.tooltip": "Hold R and scroll the mouse wheel to cycle between Normal, Flat, Tunnels, and Stairs.",
+  "veinminer.setting.max_chain": "Max Chain Blocks",
+  "veinminer.setting.max_chain.tooltip": "Maximum number of connected blocks broken in one vein (8 to 128).",
+  "veinminer.setting.tunnel_depth": "Tunnel Depth",
+  "veinminer.setting.tunnel_depth.tooltip": "How many blocks deep Tunnel 1x1, 2x2, and 5x5 dig forward (1 to 16).",
+  "veinminer.setting.stairs_steps": "Stairs Steps",
+  "veinminer.setting.stairs_steps.tooltip": "How many steps Stairs Up 4x4 and Stairs Down 4x4 carve (1 to 12).",
+  "veinminer.setting.cooldown": "Cooldown (Ticks)",
+  "veinminer.setting.cooldown.tooltip": "Minimum server ticks between vein-mines (20 ticks = 1 second).",
+  "veinminer.setting.merge_drops": "Merge Item Drops",
+  "veinminer.setting.merge_drops.tooltip": "Collect and stack all vein drops and XP cleanly at the mined block.",
+  "veinminer.setting.diagonal": "Diagonal Search",
+  "veinminer.setting.diagonal.tooltip": "Include diagonally touching blocks in Normal and Flat vein searches.",
+  "veinminer.setting.hud": "Show Pattern HUD",
+  "veinminer.setting.hud.tooltip": "Show the active VeinMiner pattern badge on screen when enabled or held."
+}

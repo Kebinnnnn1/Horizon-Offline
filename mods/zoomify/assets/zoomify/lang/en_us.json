@@ -1,0 +1,13 @@
+{
+  "key.zoomify.zoom": "Zoom",
+  "zoomify.setting.behavior": "Zoom Behaviour",
+  "zoomify.setting.behavior.tooltip": "Hold C while zooming, or press C once to toggle zoom on and off.",
+  "zoomify.setting.level": "Initial Zoom",
+  "zoomify.setting.level.tooltip": "Starting magnification when you activate zoom (2x to 10x).",
+  "zoomify.setting.scroll": "Scroll Zoom",
+  "zoomify.setting.scroll.tooltip": "Use the mouse wheel while zoomed to zoom further in or out (up to 15x).",
+  "zoomify.setting.smooth": "Smooth Camera",
+  "zoomify.setting.smooth.tooltip": "Smoothly ease zoom transitions in and out.",
+  "zoomify.setting.sensitivity": "Relative Sensitivity",
+  "zoomify.setting.sensitivity.tooltip": "Automatically slow mouse turning speed while zoomed in."
+}

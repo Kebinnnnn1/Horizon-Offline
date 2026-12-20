@@ -1,0 +1,13 @@
+id = "veinminer"
+name = "VeinMiner"
+version = "1.0.0"
+description = "VeinMiner for Horizon 26.4 with R hold/toggle hotkey, scroll pattern cycling (Normal, Flat, Tunnel 1x1/2x2/5x5, Stairs Up/Down 4x4), and Modrinth-style config options."
+authors = ["RustCraft"]
+license = "MIT"
+api = "0.2"
+side = "both"
+capabilities = ["registries"]
+
+[wasm]
+sha512 = "8e808a9c99f57780356c6a48f7e4766f2357bfe5d5627fa0406a3483d2c4f0f1e015bfaa34dd4d586cce57900aa25a3d9391dcb18f6a24edc5bb9777eacbf368"
+toolchain = "1.99.1 58cf8f9c35b355199727627d07ae34a4e2846d67"

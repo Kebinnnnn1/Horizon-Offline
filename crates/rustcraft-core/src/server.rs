@@ -823,7 +823,7 @@ pub fn revive_hardcore_player(
 
 fn server_content_dir(paths: &RustCraftPaths, id: &str, kind: &str) -> Result<std::path::PathBuf, String> {
     let dir = match kind {
-        "mod" => paths.servers_dir().join(id).join("mods"),
+        "mod" => paths.servers_dir().join(id).join("horizon-mods"),
         "resourcepack" => paths.servers_dir().join(id).join("resourcepacks"),
         "datapack" => {
             let world_name = read_server_settings(paths, id)
@@ -893,6 +893,9 @@ pub fn toggle_server_content(
         (format!("{}.disabled", file_name), false)
     };
     fs::rename(cur, dir.join(next_name)).map_err(|e| e.to_string())?;
+    if kind == "mod" {
+        crate::content::sync_horizon_mods_txt(&paths.servers_dir().join(id), &dir);
+    }
     Ok(enabled)
 }
 
@@ -907,11 +910,15 @@ pub fn delete_server_content(
     }
     let dir = server_content_dir(paths, id, kind)?;
     let target = dir.join(file_name);
-    if target.is_dir() {
+    let res = if target.is_dir() {
         fs::remove_dir_all(target).map_err(|e| e.to_string())
     } else {
         fs::remove_file(target).map_err(|e| e.to_string())
+    };
+    if res.is_ok() && kind == "mod" {
+        crate::content::sync_horizon_mods_txt(&paths.servers_dir().join(id), &dir);
     }
+    res
 }
 
 pub fn import_server_content(
@@ -927,5 +934,8 @@ pub fn import_server_content(
         .to_string_lossy()
         .to_string();
     fs::copy(src, dir.join(&fname)).map_err(|e| e.to_string())?;
+    if kind == "mod" {
+        crate::content::sync_horizon_mods_txt(&paths.servers_dir().join(id), &dir);
+    }
     Ok(fname)
 }

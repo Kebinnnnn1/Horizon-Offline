@@ -1,0 +1,13 @@
+id = "zoomify"
+name = "Zoomify"
+version = "1.0.0"
+description = "Smooth, configurable zoom mod for Horizon 26.4. Hold or toggle C to zoom in, and use the mouse wheel to adjust zoom depth."
+authors = ["RustCraft"]
+license = "MIT"
+api = "0.2"
+side = "client"
+capabilities = ["registries"]
+
+[wasm]
+sha512 = "33f6b42ff6305f341819625ad4dc03cb483172c72f6908d10b8699b807891bf4ce2a0d478785b671022a3a90eb7e0409db80ad75e70634ef2d1a455a50186a44"
+toolchain = "1.99.1 58cf8f9c35b355199727627d07ae34a4e2846d67"

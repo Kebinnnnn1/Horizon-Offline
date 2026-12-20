@@ -89,7 +89,7 @@ impl RustCraftPaths {
     }
 
     pub fn mods_dir(&self) -> PathBuf {
-        self.game_dir().join("mods")
+        self.game_dir().join("horizon-mods")
     }
 
     pub fn shaderpacks_dir(&self) -> PathBuf {
