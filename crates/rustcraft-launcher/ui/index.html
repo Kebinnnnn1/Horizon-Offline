@@ -916,7 +916,7 @@
           <div class="eyebrow eyebrow-accent">[ OFFLINE HORIZON ENGINE ]</div>
           <h1 class="hero-title">A rewrite of <span class="tilt-pill">Minecraft in Rust</span></h1>
           <p class="section-sub" style="margin-top: 10px; max-width: 520px;">
-            Powered by Horizon Engine 26.4. Offline-first profile, clean directory scaffolding, built-in mod &amp; world management, and instant LAN or Playit.gg hosting.
+            Powered by Horizon Engine 26.4. Offline-first profile, clean directory scaffolding, built-in mod &amp; world management, and instant PC &amp; LAN server hosting.
           </p>
           <div class="row mt-18">
             <button class="btn btn-primary btn-pill" id="heroPlayBtn" style="padding: 10px 22px; font-size: 14px;">
@@ -1048,11 +1048,11 @@
       <div>
         <div class="eyebrow">[ MULTIPLAYER &amp; HOSTING ]</div>
         <h2 class="section-title">Servers</h2>
-        <p class="section-sub">Modrinth-style server browser plus built-in LAN &amp; Playit.gg hosting.</p>
+        <p class="section-sub">Modrinth-style server browser plus built-in local PC &amp; LAN server hosting.</p>
       </div>
       <div class="seg">
         <button class="seg-btn active" data-server-tab="browser">Server Browser</button>
-        <button class="seg-btn" data-server-tab="host">Host a Server (PC / LAN / Playit.gg)</button>
+        <button class="seg-btn" data-server-tab="host">Host a Server (PC / LAN)</button>
       </div>
     </div>
 
@@ -1070,58 +1070,21 @@
 
     <!-- Sub-view: Host a Server -->
     <div id="server-sub-host" style="display: none;">
-      <div class="grid-2" style="margin-bottom: 18px;">
-        <!-- LAN Card -->
-        <div class="card">
-          <div class="between">
-            <div>
-              <div class="eyebrow">[ OWN PC / LAN ]</div>
-              <h3 style="font-size: 16px; font-weight: 800;">Local Network Access</h3>
-            </div>
-            <span class="badge badge-muted" id="lanFirewallBadge"><span class="dot"></span>Firewall</span>
+      <div class="card card-warm" style="margin-bottom: 18px;">
+        <div class="between" style="flex-wrap: wrap; gap: 14px;">
+          <div>
+            <div class="eyebrow eyebrow-accent">[ OWN PC / LAN ]</div>
+            <h3 style="font-size: 16px; font-weight: 600;">Local Network Access</h3>
+            <p class="section-sub" style="margin-top: 4px;">Players on the same Wi-Fi/LAN can join directly using your local IPv4 address:</p>
           </div>
-          <p class="section-sub" style="margin-top: 6px;">Players on the same Wi-Fi/LAN can join directly using your local IP:</p>
-          <div class="between mt-12" style="background: var(--muted); border: 1px solid var(--border); padding: 10px 12px; border-radius: 10px;">
-            <span class="mono" style="font-weight: 700; font-size: 14px;" id="lanIpDisplay">127.0.0.1:25565</span>
-            <button class="btn btn-secondary btn-sm" onclick="copyText(document.getElementById('lanIpDisplay').textContent)">Copy</button>
-          </div>
-          <div class="row mt-12">
+          <span class="badge badge-muted" id="lanFirewallBadge"><span class="dot"></span>Firewall</span>
+        </div>
+        <div class="between mt-12" style="background: rgba(255,255,255,0.85); border: 1px solid var(--border); padding: 10px 14px; border-radius: 10px; flex-wrap: wrap; gap: 10px;">
+          <span class="mono" style="font-weight: 600; font-size: 14px;" id="lanIpDisplay">127.0.0.1:25565</span>
+          <div class="row">
+            <button class="btn btn-secondary btn-sm" onclick="copyText(document.getElementById('lanIpDisplay').textContent)">Copy LAN IP</button>
             <button class="btn btn-soft btn-sm" id="btnHostAllowFw">Allow Windows Firewall</button>
           </div>
-        </div>
-
-        <!-- Playit.gg Tunnel Card -->
-        <div class="card card-warm">
-          <div class="between">
-            <div>
-              <div class="eyebrow eyebrow-accent">[ PLAYIT.GG TUNNEL ]</div>
-              <h3 style="font-size: 16px; font-weight: 600;">Public Hosting (No Port Forwarding)</h3>
-            </div>
-            <span class="badge badge-muted" id="playitBadge"><span class="dot"></span>Offline</span>
-          </div>
-          <p class="section-sub" id="playitSummaryText" style="margin-top: 6px;">Expose your local Horizon server safely to friends anywhere via Playit.gg.</p>
-
-          <div class="row mt-12" style="gap: 6px;">
-            <input class="input mono" id="cfgPlayitAddr" style="flex: 1; font-size: 12.5px;" placeholder="Paste your tunnel address (e.g. name.gl.joinmc.link)" />
-            <button class="btn btn-secondary btn-sm" onclick="copyPlayitAddress()">Copy</button>
-          </div>
-
-          <div id="playitClaimBox" style="display: none; margin-top: 10px;">
-            <button class="btn btn-primary btn-sm" id="btnOpenPlayitClaim">Open Playit.gg Claim Link ↗</button>
-          </div>
-          <div class="row mt-12" style="gap: 7px;">
-            <button class="btn btn-soft btn-sm" id="btnPlayitInstall">Install Playit.gg</button>
-            <button class="btn btn-primary btn-sm" id="btnPlayitStart">Start Tunnel</button>
-            <button class="btn btn-danger btn-sm" id="btnPlayitStop" style="display: none;">Stop Tunnel</button>
-            <button class="btn btn-soft btn-sm" id="btnPlayitClaim" style="display: none;" onclick="claimPlayitAgent()">Claim Agent</button>
-            <button class="btn btn-secondary btn-sm" onclick="api('open_url', {url: 'https://playit.gg/account/tunnels'})">Dashboard ↗</button>
-            <button class="btn btn-secondary btn-sm" onclick="togglePlayitLogs()">Logs</button>
-          </div>
-          <div class="progress-wrap" id="playitProgressWrap">
-            <div class="progress-track"><div class="progress-fill" id="playitProgressFill"></div></div>
-            <div class="progress-text" id="playitProgressText">Downloading Playit.gg...</div>
-          </div>
-          <div class="console-box mt-12" id="playitLogsBox" style="display: none;"></div>
         </div>
       </div>
 
@@ -1129,7 +1092,7 @@
       <div class="between" style="margin-bottom: 14px;">
         <div>
           <div class="eyebrow">[ MANAGED HORIZON SERVERS ]</div>
-          <h3 style="font-size: 17px; font-weight: 800;">Your Rust Servers</h3>
+          <h3 style="font-size: 17px; font-weight: 600;">Your Rust Servers</h3>
         </div>
         <div class="row">
           <button class="btn btn-secondary btn-sm" onclick="refreshHostedServers()">Refresh</button>
@@ -1197,7 +1160,7 @@
       <div class="card">
         <div class="eyebrow">[ WINDOWS FIREWALL &amp; UNINSTALL ]</div>
         <h3 style="font-size: 16px; font-weight: 800; margin-bottom: 10px;">System Integration</h3>
-        <p class="section-sub">Allow Horizon Client, Horizon Server (25565), and Playit.gg through Windows Defender Firewall for seamless LAN &amp; online play.</p>
+        <p class="section-sub">Allow Horizon Client and Horizon Server (25565 TCP/UDP) through Windows Defender Firewall for seamless local &amp; LAN play.</p>
         <div class="row mt-12">
           <span class="badge badge-muted" id="settingsFwBadge"><span class="dot"></span>Checking...</span>
         </div>
@@ -1315,8 +1278,8 @@
       </div>
       <div class="grid-2" style="gap: 10px;">
         <div class="field">
-          <label class="label">Host / IP / Playit Address</label>
-          <input class="input" id="asAddress" placeholder="example.gl.joinmc.link" />
+          <label class="label">Host / IP Address</label>
+          <input class="input" id="asAddress" placeholder="play.example.com or 192.168.x.x" />
         </div>
         <div class="field">
           <label class="label">Port</label>
@@ -1326,8 +1289,8 @@
       <div class="field">
         <label class="label">Tag</label>
         <select class="select" id="asTag">
-          <option value="Playit.gg">Playit.gg</option>
           <option value="LAN">LAN</option>
+          <option value="Azure">Azure</option>
           <option value="Public">Public</option>
         </select>
       </div>
@@ -1562,7 +1525,6 @@
       renderQuickWorlds();
       renderSavedServers();
       renderHostedServers();
-      renderPlayit();
       renderFirewallBadges();
       refreshConsoleLogs();
       loadPistonInfo();
@@ -1719,12 +1681,9 @@
     document.getElementById("cfgWidth").value = c.width || 1280;
     document.getElementById("cfgHeight").value = c.height || 720;
     document.getElementById("chOp").value = name;
-    const pa = document.getElementById("cfgPlayitAddr");
-    if (pa && c.playit_address && !pa.value) pa.value = c.playit_address;
   }
 
   async function saveSettings(silent = false) {
-    const pa = document.getElementById("cfgPlayitAddr");
     const updated = {
       ...state.config,
       player_name: document.getElementById("cfgPlayerName").value.trim() || "RustPlayer",
@@ -1734,7 +1693,6 @@
       server_jar_path: document.getElementById("cfgServerJar").value.trim() || null,
       width: parseInt(document.getElementById("cfgWidth").value, 10) || 1280,
       height: parseInt(document.getElementById("cfgHeight").value, 10) || 720,
-      playit_address: pa ? (pa.value.trim() || null) : (state.config.playit_address || null),
     };
     state.config = await api("save_config", updated);
     syncConfigUI();
@@ -2259,15 +2217,13 @@
     toast("Server removed");
   }
 
-  // ---- Hosted Servers (LAN + Playit.gg) ----
+  // ---- Hosted Servers (Own PC / LAN) ----
   async function refreshHostedServers() {
     try {
       const data = await api("list_hosted_servers");
       state.hosted_servers = data.servers || [];
       state.lan_ip = data.lan_ip || "127.0.0.1";
-      state.playit = data.playit || {};
       renderHostedServers();
-      renderPlayit();
     } catch (e) { toast(e.message, true); }
   }
 
@@ -2276,7 +2232,7 @@
     document.getElementById("lanIpDisplay").textContent = `${state.lan_ip}:${firstPort}`;
     const list = document.getElementById("hostedServersList");
     if (!state.hosted_servers.length) {
-      list.innerHTML = '<div class="empty">No local Horizon servers created yet. Click <strong>+ Create Server</strong> to host on your PC, LAN, or Playit.gg!</div>';
+      list.innerHTML = '<div class="empty">No local Horizon servers created yet. Click <strong>+ Create Server</strong> to host on your PC or LAN!</div>';
       return;
     }
     list.innerHTML = state.hosted_servers.map(s => `
@@ -2354,115 +2310,6 @@
       toast("Deleted hosted server " + id);
     } catch (e) { toast(e.message, true); }
   }
-
-  // ---- Playit.gg ----
-  function renderPlayit() {
-    const p = state.playit || {};
-    const badge = document.getElementById("playitBadge");
-    const summary = document.getElementById("playitSummaryText");
-    const installBtn = document.getElementById("btnPlayitInstall");
-    const startBtn = document.getElementById("btnPlayitStart");
-    const stopBtn = document.getElementById("btnPlayitStop");
-    const claimBtn = document.getElementById("btnPlayitClaim");
-    const claimBox = document.getElementById("playitClaimBox");
-    const logsBox = document.getElementById("playitLogsBox");
-    const addrInput = document.getElementById("cfgPlayitAddr");
-
-    installBtn.style.display = p.installed ? "none" : "inline-flex";
-    startBtn.style.display = p.installed && !p.running ? "inline-flex" : "none";
-    stopBtn.style.display = p.running ? "inline-flex" : "none";
-    claimBtn.style.display = p.installed && !p.secret_configured ? "inline-flex" : "none";
-
-    if (p.running) {
-      badge.className = "badge badge-success";
-      badge.innerHTML = '<span class="dot"></span>Tunnel Active';
-    } else if (p.installed) {
-      badge.className = "badge badge-warn";
-      badge.innerHTML = '<span class="dot"></span>Installed';
-    } else {
-      badge.className = "badge badge-muted";
-      badge.innerHTML = '<span class="dot"></span>Not Installed';
-    }
-
-    if (p.status_summary) {
-      summary.textContent = p.status_summary + " — Point your Playit tunnel to 127.0.0.1:25565 (Minecraft Java).";
-    }
-
-    if (p.tunnel_address && addrInput && !addrInput.value) {
-      addrInput.value = p.tunnel_address;
-    }
-
-    if (p.claim_url && !p.secret_configured) {
-      claimBox.style.display = "block";
-      document.getElementById("btnOpenPlayitClaim").onclick = () => api("open_url", { url: p.claim_url });
-    } else {
-      claimBox.style.display = "none";
-    }
-
-    if (p.logs && p.logs.length) {
-      logsBox.textContent = p.logs.join("\n");
-      logsBox.scrollTop = logsBox.scrollHeight;
-    }
-  }
-
-  document.getElementById("cfgPlayitAddr").addEventListener("change", () => saveSettings(true));
-  function copyPlayitAddress() {
-    const v = document.getElementById("cfgPlayitAddr").value.trim();
-    if (!v) return toast("Paste your Playit.gg tunnel address from Dashboard first", true);
-    copyText(v);
-  }
-  async function claimPlayitAgent() {
-    try {
-      const res = await api("playit_claim");
-      if (res.state) state.playit = res.state;
-      renderPlayit();
-      toast("Opened Playit.gg claim link in browser");
-    } catch (e) { toast(e.message, true); }
-  }
-
-  function togglePlayitLogs() {
-    const box = document.getElementById("playitLogsBox");
-    box.style.display = box.style.display === "none" ? "block" : "none";
-  }
-
-  document.getElementById("btnPlayitInstall").addEventListener("click", async () => {
-    startTaskPoll("playit");
-    try {
-      state.playit = await api("playit_install");
-      renderPlayit();
-      toast("Playit.gg agent installed!");
-    } catch (e) { toast(e.message, true); }
-    finally {
-      stopTaskPoll();
-      document.getElementById("playitProgressWrap").classList.remove("visible");
-    }
-  });
-
-  document.getElementById("btnPlayitStart").addEventListener("click", async () => {
-    try {
-      state.playit = await api("playit_start");
-      renderPlayit();
-      toast("Playit.gg tunnel started");
-    } catch (e) { toast(e.message, true); }
-  });
-
-  document.getElementById("btnPlayitStop").addEventListener("click", async () => {
-    try {
-      state.playit = await api("playit_stop");
-      renderPlayit();
-      toast("Playit.gg tunnel stopped");
-    } catch (e) { toast(e.message, true); }
-  });
-
-  // Poll playit status lightly when running so claim URL / tunnel address appear automatically
-  setInterval(async () => {
-    if (state.playit?.running) {
-      try {
-        state.playit = await api("playit_status");
-        renderPlayit();
-      } catch {}
-    }
-  }, 3000);
 
   // ---- Firewall & Settings ----
   function renderFirewallBadges() {

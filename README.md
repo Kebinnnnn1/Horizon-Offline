@@ -25,7 +25,7 @@ Repository: [github.com/Kebinnnnn1/Horizon-Offline](https://github.com/Kebinnnnn
   - Queries Mojang's Piston Meta API strictly for `26.4`, downloads client/server/libraries/assets, and syncs the exact pinned manifest for `horizon-prepare`.
   - Automatically downloads and manages portable **Eclipse Temurin Java 25** inside `tools/java-25/`.
 - **Content Manager**: Manage **Worlds** (Play, Create with seed/mode, Zip Backup, Delete), **Resource Packs**, and **Mods** (`.hmod` / `.wasm`).
-- **Modrinth-Style Servers + LAN / Playit.gg Hosting**: Saved server browser with live TCP ping, plus local `horizon-server.exe` hosting with auto-detected LAN IP and built-in **Playit.gg** tunnel integration.
+- **Modrinth-Style Servers + Local PC / LAN Hosting**: Saved server browser with live TCP ping, plus local `horizon-server.exe` hosting with auto-detected LAN IP and Windows Firewall integration.
 - **Built-in App Auto-Updater**: Checks **GitHub Releases** (`Kebinnnnn1/Horizon-Offline`) with automatic fallback to **Azure Blob Storage** (`latest.json`), downloads new binaries in-place, and restarts automatically.
 - **Custom Installer & Zero-Trace Uninstaller (`rustcraft-installer.exe`)**:
   - **Install / Update**, **Clean Install**, **Full Clean Uninstall (Zero Traces)**, **Keep Worlds/Mods/Piston**, and **Custom Uninstall** with 8 individual checkboxes + **Allow Windows Firewall**.

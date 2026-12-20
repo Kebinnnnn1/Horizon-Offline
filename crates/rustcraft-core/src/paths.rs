@@ -189,7 +189,6 @@ impl RustCraftPaths {
             ("resourcepacks", "Resource Packs", self.resourcepacks_dir()),
             ("mods", "Mods (.hmod / WASM)", self.mods_dir()),
             ("servers", "Hosted Servers", self.servers_dir()),
-            ("playit", "Playit.gg Agent", self.playit_dir()),
             ("java25", "Managed Java 25 Runtime", self.java25_dir()),
             ("piston", "Piston 26.4 Game Files", self.piston_mc_dir()),
             ("player", "Player Profile & Screenshots", self.player_dir()),
