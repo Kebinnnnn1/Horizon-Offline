@@ -1519,15 +1519,24 @@
         </div>
       </div>
 
-      <!-- Tab 2: Server Mods & Resource Packs -->
+      <!-- Tab 2: Server Mods, Datapacks & Resource Packs -->
       <div id="sc-tab-mods" class="stack" style="display: none; gap: 12px;">
         <div class="between">
+          <div class="label">World Datapacks (.zip)</div>
+          <div class="row" style="gap: 6px;">
+            <button class="btn btn-secondary btn-sm" onclick="rawAdminCmd('reload')">Reload</button>
+            <button class="btn btn-primary btn-sm" onclick="importServerContent('datapack')">+ Add Datapack</button>
+          </div>
+        </div>
+        <div id="scDatapacksList" class="list-stack"></div>
+
+        <div class="between" style="margin-top: 6px;">
           <div class="label">Server Mods (.hmod / .wasm)</div>
           <button class="btn btn-soft btn-sm" onclick="importServerContent('mod')">+ Add Mod</button>
         </div>
         <div id="scModsList" class="list-stack"></div>
 
-        <div class="between" style="margin-top: 8px;">
+        <div class="between" style="margin-top: 6px;">
           <div class="label">Server Resource Packs (.zip)</div>
           <button class="btn btn-soft btn-sm" onclick="importServerContent('resourcepack')">+ Add Pack</button>
         </div>
@@ -2736,14 +2745,14 @@
       document.getElementById("scVillagerLob").classList.toggle("on", !!s.villager_lobotomize);
       document.getElementById("scMaxCollisions").value = s.max_collisions ?? 8;
       document.getElementById("scMaxTicking").value = s.max_viewed_ticking_chunks ?? 441;
-      renderServerContentLists(data.mods || [], data.resourcepacks || []);
+      renderServerContentLists(data.mods || [], data.resourcepacks || [], data.datapacks || []);
       document.getElementById("modalServerConfig").classList.add("open");
     } catch (e) { toast(e.message, true); }
   }
 
-  function renderServerContentLists(mods, packs) {
+  function renderServerContentLists(mods, packs, datapacks = []) {
     const renderList = (items, kind, emptyMsg) => {
-      if (!items.length) return `<div class="empty" style="padding: 16px;">${emptyMsg}</div>`;
+      if (!items.length) return `<div class="empty" style="padding: 14px;">${emptyMsg}</div>`;
       return items.map(i => `
         <div class="list-item" style="padding: 10px 12px;">
           <div class="item-meta">
@@ -2757,6 +2766,7 @@
         </div>
       `).join("");
     };
+    document.getElementById("scDatapacksList").innerHTML = renderList(datapacks, "datapack", "No datapacks installed. Click + Add Datapack to add .zip packs (e.g. VeinMiner).");
     document.getElementById("scModsList").innerHTML = renderList(mods, "mod", "No server mods installed.");
     document.getElementById("scPacksList").innerHTML = renderList(packs, "resourcepack", "No server resource packs installed.");
   }
@@ -2795,7 +2805,7 @@
     try {
       const res = await api("import_server_content", { id: activeConfigServerId, kind });
       if (res.imported) {
-        renderServerContentLists(res.mods || [], res.resourcepacks || []);
+        renderServerContentLists(res.mods || [], res.resourcepacks || [], res.datapacks || []);
         toast("Added " + res.imported);
       }
     } catch (e) { toast(e.message, true); }
@@ -2803,13 +2813,13 @@
   async function toggleServerContent(kind, file_name) {
     try {
       const res = await api("toggle_server_content", { id: activeConfigServerId, kind, file_name });
-      renderServerContentLists(res.mods || [], res.resourcepacks || []);
+      renderServerContentLists(res.mods || [], res.resourcepacks || [], res.datapacks || []);
     } catch (e) { toast(e.message, true); }
   }
   async function deleteServerContent(kind, file_name) {
     try {
       const res = await api("delete_server_content", { id: activeConfigServerId, kind, file_name });
-      renderServerContentLists(res.mods || [], res.resourcepacks || []);
+      renderServerContentLists(res.mods || [], res.resourcepacks || [], res.datapacks || []);
       toast("Removed " + file_name);
     } catch (e) { toast(e.message, true); }
   }

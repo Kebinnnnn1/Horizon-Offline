@@ -699,10 +699,12 @@ fn handle_api(state: &Arc<AppState>, cmd: &str, payload: &Value) -> Result<Value
             let settings = read_server_settings(&state.paths, id)?;
             let mods = list_server_content(&state.paths, id, "mod")?;
             let packs = list_server_content(&state.paths, id, "resourcepack")?;
+            let datapacks = list_server_content(&state.paths, id, "datapack")?;
             Ok(json!({
                 "settings": settings,
                 "mods": mods,
                 "resourcepacks": packs,
+                "datapacks": datapacks,
             }))
         }
         "save_server_settings" => {
@@ -723,10 +725,10 @@ fn handle_api(state: &Arc<AppState>, cmd: &str, payload: &Value) -> Result<Value
         "import_server_content" => {
             let id = payload["id"].as_str().unwrap_or("");
             let kind = payload["kind"].as_str().unwrap_or("mod");
-            let title = if kind == "mod" {
-                "Import Server Mod (.hmod / .wasm / .zip)"
-            } else {
-                "Import Server Resource Pack (.zip)"
+            let title = match kind {
+                "mod" => "Import Server Mod (.hmod / .wasm / .zip)",
+                "datapack" => "Import Server Datapack (.zip)",
+                _ => "Import Server Resource Pack (.zip)",
             };
             let picked = rfd::FileDialog::new().set_title(title).pick_file();
             if let Some(src) = picked {
@@ -736,6 +738,7 @@ fn handle_api(state: &Arc<AppState>, cmd: &str, payload: &Value) -> Result<Value
                     "imported": imported,
                     "mods": list_server_content(&state.paths, id, "mod")?,
                     "resourcepacks": list_server_content(&state.paths, id, "resourcepack")?,
+                    "datapacks": list_server_content(&state.paths, id, "datapack")?,
                 }))
             } else {
                 Ok(json!({ "imported": Value::Null }))
@@ -749,6 +752,7 @@ fn handle_api(state: &Arc<AppState>, cmd: &str, payload: &Value) -> Result<Value
             Ok(json!({
                 "mods": list_server_content(&state.paths, id, "mod")?,
                 "resourcepacks": list_server_content(&state.paths, id, "resourcepack")?,
+                "datapacks": list_server_content(&state.paths, id, "datapack")?,
             }))
         }
         "delete_server_content" => {
@@ -759,6 +763,7 @@ fn handle_api(state: &Arc<AppState>, cmd: &str, payload: &Value) -> Result<Value
             Ok(json!({
                 "mods": list_server_content(&state.paths, id, "mod")?,
                 "resourcepacks": list_server_content(&state.paths, id, "resourcepack")?,
+                "datapacks": list_server_content(&state.paths, id, "datapack")?,
             }))
         }
         "playit_install" => {

@@ -822,12 +822,22 @@ pub fn revive_hardcore_player(
 }
 
 fn server_content_dir(paths: &RustCraftPaths, id: &str, kind: &str) -> Result<std::path::PathBuf, String> {
-    let sub = match kind {
-        "mod" => "mods",
-        "resourcepack" => "resourcepacks",
+    let dir = match kind {
+        "mod" => paths.servers_dir().join(id).join("mods"),
+        "resourcepack" => paths.servers_dir().join(id).join("resourcepacks"),
+        "datapack" => {
+            let world_name = read_server_settings(paths, id)
+                .map(|s| s.world_name)
+                .unwrap_or_else(|_| "world".to_string());
+            let clean_world = if world_name.trim().is_empty() {
+                "world".to_string()
+            } else {
+                world_name.trim().to_string()
+            };
+            paths.servers_dir().join(id).join(clean_world).join("datapacks")
+        }
         _ => return Err("Invalid server content kind".to_string()),
     };
-    let dir = paths.servers_dir().join(id).join(sub);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir)
 }
