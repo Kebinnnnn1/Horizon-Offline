@@ -1307,33 +1307,42 @@
 </div>
 
 <div class="modal-backdrop" id="modalCreateHosted">
-  <div class="modal">
-    <div class="eyebrow">[ NEW HORIZON SERVER ]</div>
-    <div class="modal-title">Create Hosted Rust Server</div>
-    <div class="stack">
-      <div class="field">
-        <label class="label">Server ID / Folder Name</label>
-        <input class="input" id="chId" placeholder="survival-smp" />
+  <div class="modal" style="max-width: 520px;">
+    <div class="between" style="margin-bottom: 6px;">
+      <div class="eyebrow eyebrow-accent" style="margin: 0;" id="cwStepLabel">[ STEP 1 OF 3 • IDENTITY ]</div>
+      <div class="row" style="gap: 5px;">
+        <span class="badge badge-warn" id="cwDot1" style="padding: 2px 8px; font-size: 11px;">1</span>
+        <span class="badge badge-muted" id="cwDot2" style="padding: 2px 8px; font-size: 11px;">2</span>
+        <span class="badge badge-muted" id="cwDot3" style="padding: 2px 8px; font-size: 11px;">3</span>
       </div>
+    </div>
+    <div class="modal-title">Create Hosted Rust Server</div>
+
+    <!-- Step 1: Identity & Network -->
+    <div id="cwStep1" class="stack">
       <div class="grid-2" style="gap: 10px;">
         <div class="field">
-          <label class="label">World Name</label>
-          <input class="input" id="chWorld" value="world" />
+          <label class="label">Server ID (Folder)</label>
+          <input class="input" id="chId" placeholder="ordeal-smp" />
         </div>
+        <div class="field">
+          <label class="label">Display Name (MOTD)</label>
+          <input class="input" id="chMotd" placeholder="Ordeal RustCraft SMP" />
+        </div>
+      </div>
+      <div class="grid-2" style="gap: 10px;">
         <div class="field">
           <label class="label">Port</label>
           <input class="input" id="chPort" type="number" value="25565" />
         </div>
+        <div class="field">
+          <label class="label">Max Players</label>
+          <input class="input" id="chMaxPlayers" type="number" min="1" max="500" value="20" />
+        </div>
       </div>
-      <div class="grid-2" style="gap: 10px;">
-        <div class="field">
-          <label class="label">Seed (Optional)</label>
-          <input class="input" id="chSeed" placeholder="Random" />
-        </div>
-        <div class="field">
-          <label class="label">Operator (OP) Name</label>
-          <input class="input" id="chOp" placeholder="RustPlayer" />
-        </div>
+      <div class="field">
+        <label class="label">Operator (OP) Username</label>
+        <input class="input" id="chOp" placeholder="RustPlayer" />
       </div>
       <div class="between">
         <span class="label">Offline Mode (No Microsoft Auth)</span>
@@ -1343,10 +1352,210 @@
         <span class="label">Enable Whitelist</span>
         <button class="switch" id="chWhitelist" type="button" onclick="this.classList.toggle('on')"></button>
       </div>
-      <div class="between mt-12">
-        <button class="btn btn-secondary" onclick="closeModals()">Cancel</button>
-        <button class="btn btn-primary" onclick="submitCreateHosted()">Create Server</button>
+    </div>
+
+    <!-- Step 2: World & Gameplay -->
+    <div id="cwStep2" class="stack" style="display: none;">
+      <div class="grid-2" style="gap: 10px;">
+        <div class="field">
+          <label class="label">World Folder Name</label>
+          <input class="input" id="chWorld" value="world" />
+        </div>
+        <div class="field">
+          <label class="label">World Seed (Optional)</label>
+          <input class="input" id="chSeed" placeholder="Random" />
+        </div>
       </div>
+      <div class="grid-2" style="gap: 10px;">
+        <div class="field">
+          <label class="label">Game Mode</label>
+          <select class="select" id="chGameMode">
+            <option value="survival">Survival</option>
+            <option value="creative">Creative</option>
+            <option value="adventure">Adventure</option>
+          </select>
+        </div>
+        <div class="field">
+          <label class="label">Difficulty</label>
+          <select class="select" id="chDifficulty">
+            <option value="peaceful">Peaceful</option>
+            <option value="easy">Easy</option>
+            <option value="normal" selected>Normal</option>
+            <option value="hard">Hard</option>
+          </select>
+        </div>
+      </div>
+      <div class="field">
+        <label class="label">View Distance (Chunks)</label>
+        <input class="input" id="chViewDist" type="number" min="2" max="32" value="10" />
+      </div>
+      <div class="between">
+        <span class="label">Hardcore Mode (Revive supported in Admin)</span>
+        <button class="switch" id="chHardcore" type="button" onclick="this.classList.toggle('on')"></button>
+      </div>
+    </div>
+
+    <!-- Step 3: Horizon Engine & Combat -->
+    <div id="cwStep3" class="stack" style="display: none;">
+      <div class="between">
+        <div>
+          <div class="label">Parallel Server Tick</div>
+          <div class="item-sub" style="font-size: 11px;">Uses multi-threaded Rust ticking for smoother TPS</div>
+        </div>
+        <button class="switch on" id="chParallel" type="button" onclick="this.classList.toggle('on')"></button>
+      </div>
+      <div class="between">
+        <div>
+          <div class="label">Low Memory Mode (Great for Azure B2s)</div>
+          <div class="item-sub" style="font-size: 11px;">Saves ~60 MB idle RAM</div>
+        </div>
+        <button class="switch" id="chLowMem" type="button" onclick="this.classList.toggle('on')"></button>
+      </div>
+      <div class="between">
+        <div>
+          <div class="label">Legacy 1.8.9 PvP Combat</div>
+          <div class="item-sub" style="font-size: 11px;">Disables attack cooldown &amp; sweep</div>
+        </div>
+        <button class="switch" id="chLegacyPvp" type="button" onclick="this.classList.toggle('on')"></button>
+      </div>
+    </div>
+
+    <div class="between mt-18">
+      <button class="btn btn-secondary btn-sm" id="cwBackBtn" onclick="cwPrevStep()">Cancel</button>
+      <div class="row">
+        <button class="btn btn-primary btn-sm" id="cwNextBtn" onclick="cwNextStep()">Next Step →</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Server Configure, Mods & Hardcore Revive Modal -->
+<div class="modal-backdrop" id="modalServerConfig">
+  <div class="modal" style="max-width: 580px; max-height: 86vh; display: flex; flex-direction: column;">
+    <div class="between" style="margin-bottom: 10px;">
+      <div>
+        <div class="eyebrow eyebrow-accent" style="margin-bottom: 2px;">[ SERVER CONFIGURATION ]</div>
+        <div class="modal-title" id="scTitle" style="margin-bottom: 0;">Configure Server</div>
+      </div>
+      <div class="seg">
+        <button class="seg-btn active" data-sc-tab="settings" onclick="switchScTab('settings')">Settings</button>
+        <button class="seg-btn" data-sc-tab="mods" onclick="switchScTab('mods')">Mods &amp; Packs</button>
+        <button class="seg-btn" data-sc-tab="admin" onclick="switchScTab('admin')">Admin / Revive</button>
+      </div>
+    </div>
+
+    <div style="flex: 1; overflow-y: auto; padding-right: 4px;">
+      <!-- Tab 1: server.toml Settings -->
+      <div id="sc-tab-settings" class="stack" style="gap: 10px;">
+        <div class="grid-2" style="gap: 10px;">
+          <div class="field">
+            <label class="label">Server Name (MOTD)</label>
+            <input class="input" id="scMotd" />
+          </div>
+          <div class="grid-2" style="gap: 8px;">
+            <div class="field">
+              <label class="label">Port</label>
+              <input class="input" id="scPort" type="number" />
+            </div>
+            <div class="field">
+              <label class="label">Max Players</label>
+              <input class="input" id="scMaxPlayers" type="number" />
+            </div>
+          </div>
+        </div>
+        <div class="grid-2" style="gap: 10px;">
+          <div class="field">
+            <label class="label">Game Mode</label>
+            <select class="select" id="scGameMode">
+              <option value="survival">Survival</option>
+              <option value="creative">Creative</option>
+              <option value="adventure">Adventure</option>
+              <option value="spectator">Spectator</option>
+            </select>
+          </div>
+          <div class="field">
+            <label class="label">Difficulty</label>
+            <select class="select" id="scDifficulty">
+              <option value="peaceful">Peaceful</option>
+              <option value="easy">Easy</option>
+              <option value="normal">Normal</option>
+              <option value="hard">Hard</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid-2" style="gap: 10px;">
+          <div class="field">
+            <label class="label">View Distance</label>
+            <input class="input" id="scViewDist" type="number" min="2" max="32" />
+          </div>
+          <div class="field">
+            <label class="label">Simulation Distance</label>
+            <input class="input" id="scSimDist" type="number" min="2" max="32" />
+          </div>
+        </div>
+        <div class="grid-2" style="gap: 10px; margin-top: 4px;">
+          <div class="between"><span class="label">Hardcore Mode</span><button class="switch" id="scHardcore" type="button" onclick="this.classList.toggle('on')"></button></div>
+          <div class="between"><span class="label">Offline Mode</span><button class="switch" id="scOffline" type="button" onclick="this.classList.toggle('on')"></button></div>
+          <div class="between"><span class="label">Whitelist</span><button class="switch" id="scWhitelist" type="button" onclick="this.classList.toggle('on')"></button></div>
+          <div class="between"><span class="label">Accept Older Clients</span><button class="switch" id="scOlderClients" type="button" onclick="this.classList.toggle('on')"></button></div>
+          <div class="between"><span class="label">Parallel Tick</span><button class="switch" id="scParallel" type="button" onclick="this.classList.toggle('on')"></button></div>
+          <div class="between"><span class="label">Low Memory Mode</span><button class="switch" id="scLowMem" type="button" onclick="this.classList.toggle('on')"></button></div>
+          <div class="between"><span class="label">Legacy 1.8.9 PvP</span><button class="switch" id="scLegacyPvp" type="button" onclick="this.classList.toggle('on')"></button></div>
+          <div class="between"><span class="label">Generate Structures</span><button class="switch" id="scStructures" type="button" onclick="this.classList.toggle('on')"></button></div>
+        </div>
+      </div>
+
+      <!-- Tab 2: Server Mods & Resource Packs -->
+      <div id="sc-tab-mods" class="stack" style="display: none; gap: 12px;">
+        <div class="between">
+          <div class="label">Server Mods (.hmod / .wasm)</div>
+          <button class="btn btn-soft btn-sm" onclick="importServerContent('mod')">+ Add Mod</button>
+        </div>
+        <div id="scModsList" class="list-stack"></div>
+
+        <div class="between" style="margin-top: 8px;">
+          <div class="label">Server Resource Packs (.zip)</div>
+          <button class="btn btn-soft btn-sm" onclick="importServerContent('resourcepack')">+ Add Pack</button>
+        </div>
+        <div id="scPacksList" class="list-stack"></div>
+      </div>
+
+      <!-- Tab 3: Admin & Hardcore Revive -->
+      <div id="sc-tab-admin" class="stack" style="display: none; gap: 12px;">
+        <div class="card card-warm" style="padding: 14px;">
+          <div class="eyebrow eyebrow-accent">[ HARDCORE REVIVE ]</div>
+          <div style="font-size: 13.5px; font-weight: 600; margin-bottom: 6px;">Revive Dead Player (Spectator → Survival)</div>
+          <div class="row">
+            <input class="input" id="scRevivePlayer" placeholder="Player username to revive..." style="flex: 1;" />
+            <button class="btn btn-primary btn-sm" onclick="reviveServerPlayer()">Revive Player</button>
+          </div>
+        </div>
+
+        <div class="card" style="padding: 14px;">
+          <div class="eyebrow">[ PLAYER ADMIN ]</div>
+          <div class="row">
+            <input class="input" id="scAdminPlayer" placeholder="Player username..." style="flex: 1;" />
+            <button class="btn btn-secondary btn-sm" onclick="quickAdminCmd('op')">Make OP</button>
+            <button class="btn btn-secondary btn-sm" onclick="quickAdminCmd('whitelist add')">Whitelist</button>
+            <button class="btn btn-danger btn-sm" onclick="quickAdminCmd('kick')">Kick</button>
+          </div>
+        </div>
+
+        <div class="card" style="padding: 14px;">
+          <div class="eyebrow">[ WORLD CONTROLS ]</div>
+          <div class="row">
+            <button class="btn btn-secondary btn-sm" onclick="rawAdminCmd('time set day')">Set Day</button>
+            <button class="btn btn-secondary btn-sm" onclick="rawAdminCmd('weather clear')">Clear Weather</button>
+            <button class="btn btn-secondary btn-sm" onclick="rawAdminCmd('save-all')">Save World</button>
+            <button class="btn btn-secondary btn-sm" onclick="rawAdminCmd('list')">Online Players</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="between mt-18">
+      <button class="btn btn-secondary btn-sm" onclick="closeModals()">Close</button>
+      <button class="btn btn-primary btn-sm" id="scSaveBtn" onclick="saveServerConfig()">Save Settings</button>
     </div>
   </div>
 </div>
@@ -2255,6 +2464,7 @@
                  <button class="btn btn-danger btn-sm" onclick="hostedAction('${esc(s.id)}','stop')">Stop</button>`
               : `<button class="btn btn-primary btn-sm" onclick="hostedAction('${esc(s.id)}','start')">Start Server</button>`
             }
+            <button class="btn btn-soft btn-sm" onclick="openServerConfig('${esc(s.id)}')">Configure</button>
             <button class="btn btn-secondary btn-sm" onclick="hostedAction('${esc(s.id)}','backup')">Backup</button>
             <button class="btn btn-secondary btn-sm" onclick="loadServerLogs('${esc(s.id)}')">Logs</button>
             <button class="btn btn-danger btn-sm" onclick="deleteHosted('${esc(s.id)}')">Delete</button>
@@ -2387,7 +2597,33 @@
 
   function openNewWorldModal() { document.getElementById("modalNewWorld").classList.add("open"); }
   function openAddServerModal() { document.getElementById("modalAddServer").classList.add("open"); }
-  function openCreateHostedModal() { document.getElementById("modalCreateHosted").classList.add("open"); }
+  let cwStep = 1;
+  function openCreateHostedModal() {
+    cwStep = 1;
+    renderCwStep();
+    document.getElementById("modalCreateHosted").classList.add("open");
+  }
+  function renderCwStep() {
+    const labels = ["", "[ STEP 1 OF 3 • IDENTITY ]", "[ STEP 2 OF 3 • WORLD & GAMEPLAY ]", "[ STEP 3 OF 3 • HORIZON ENGINE ]"];
+    document.getElementById("cwStepLabel").textContent = labels[cwStep];
+    [1, 2, 3].forEach(i => {
+      document.getElementById("cwStep" + i).style.display = i === cwStep ? "flex" : "none";
+      document.getElementById("cwDot" + i).className = i === cwStep ? "badge badge-warn" : (i < cwStep ? "badge badge-success" : "badge badge-muted");
+    });
+    document.getElementById("cwBackBtn").textContent = cwStep === 1 ? "Cancel" : "← Back";
+    document.getElementById("cwNextBtn").textContent = cwStep === 3 ? "Create Server" : "Next Step →";
+  }
+  function cwPrevStep() {
+    if (cwStep === 1) closeModals();
+    else { cwStep--; renderCwStep(); }
+  }
+  function cwNextStep() {
+    if (cwStep === 1 && !document.getElementById("chId").value.trim()) {
+      return toast("Server ID is required", true);
+    }
+    if (cwStep < 3) { cwStep++; renderCwStep(); }
+    else submitCreateHosted();
+  }
 
   async function submitNewWorld() {
     const name = document.getElementById("nwName").value.trim() || "New World";
@@ -2422,12 +2658,21 @@
     if (!id) return toast("Server ID is required", true);
     const req = {
       id,
+      motd: document.getElementById("chMotd").value.trim() || null,
       world: document.getElementById("chWorld").value.trim() || "world",
       port: parseInt(document.getElementById("chPort").value, 10) || 25565,
+      max_players: parseInt(document.getElementById("chMaxPlayers").value, 10) || 20,
       seed: document.getElementById("chSeed").value.trim() || null,
       op_name: document.getElementById("chOp").value.trim() || null,
       offline: document.getElementById("chOffline").classList.contains("on"),
       whitelist: document.getElementById("chWhitelist").classList.contains("on"),
+      game_mode: document.getElementById("chGameMode").value,
+      difficulty: document.getElementById("chDifficulty").value,
+      hardcore: document.getElementById("chHardcore").classList.contains("on"),
+      view_distance: parseInt(document.getElementById("chViewDist").value, 10) || 10,
+      parallel_tick: document.getElementById("chParallel").classList.contains("on"),
+      low_memory: document.getElementById("chLowMem").classList.contains("on"),
+      legacy_combat: document.getElementById("chLegacyPvp").classList.contains("on"),
     };
     closeModals();
     try {
@@ -2435,6 +2680,136 @@
       state.hosted_servers = res.servers || [];
       renderHostedServers();
       toast("Created server '" + res.id + "'");
+    } catch (e) { toast(e.message, true); }
+  }
+
+  // ---- Server Configure, Mods & Hardcore Revive ----
+  let activeConfigServerId = null;
+  let activeServerSettings = null;
+
+  function switchScTab(tab) {
+    document.querySelectorAll("[data-sc-tab]").forEach(b => b.classList.toggle("active", b.dataset.scTab === tab));
+    ["settings", "mods", "admin"].forEach(t => {
+      document.getElementById("sc-tab-" + t).style.display = t === tab ? "flex" : "none";
+    });
+    document.getElementById("scSaveBtn").style.display = tab === "settings" ? "inline-flex" : "none";
+  }
+
+  async function openServerConfig(id) {
+    activeConfigServerId = id;
+    document.getElementById("scTitle").textContent = "Configure: " + id;
+    switchScTab("settings");
+    try {
+      const data = await api("get_server_settings", { id });
+      const s = data.settings;
+      activeServerSettings = s;
+      document.getElementById("scMotd").value = s.motd || "";
+      document.getElementById("scPort").value = s.port || 25565;
+      document.getElementById("scMaxPlayers").value = s.max_players || 20;
+      document.getElementById("scGameMode").value = s.game_mode || "survival";
+      document.getElementById("scDifficulty").value = s.difficulty || "normal";
+      document.getElementById("scViewDist").value = s.view_distance || 10;
+      document.getElementById("scSimDist").value = s.simulation_distance || 10;
+      document.getElementById("scHardcore").classList.toggle("on", !!s.hardcore);
+      document.getElementById("scOffline").classList.toggle("on", !s.online_mode);
+      document.getElementById("scWhitelist").classList.toggle("on", !!s.whitelist);
+      document.getElementById("scOlderClients").classList.toggle("on", !!s.accept_older_clients);
+      document.getElementById("scParallel").classList.toggle("on", !!s.parallel_tick);
+      document.getElementById("scLowMem").classList.toggle("on", !!s.low_memory);
+      document.getElementById("scLegacyPvp").classList.toggle("on", !!s.legacy_combat);
+      document.getElementById("scStructures").classList.toggle("on", !!s.generate_structures);
+      renderServerContentLists(data.mods || [], data.resourcepacks || []);
+      document.getElementById("modalServerConfig").classList.add("open");
+    } catch (e) { toast(e.message, true); }
+  }
+
+  function renderServerContentLists(mods, packs) {
+    const renderList = (items, kind, emptyMsg) => {
+      if (!items.length) return `<div class="empty" style="padding: 16px;">${emptyMsg}</div>`;
+      return items.map(i => `
+        <div class="list-item" style="padding: 10px 12px;">
+          <div class="item-meta">
+            <div class="item-title" style="font-size: 13px;">${esc(i.name)}</div>
+            <div class="item-sub">${esc(i.file_name)} • ${fmtBytes(i.size_bytes)}</div>
+          </div>
+          <div class="row">
+            <button class="switch ${i.enabled ? "on" : ""}" onclick="toggleServerContent('${kind}','${esc(i.file_name)}')"></button>
+            <button class="btn btn-danger btn-sm" onclick="deleteServerContent('${kind}','${esc(i.file_name)}')">Delete</button>
+          </div>
+        </div>
+      `).join("");
+    };
+    document.getElementById("scModsList").innerHTML = renderList(mods, "mod", "No server mods installed.");
+    document.getElementById("scPacksList").innerHTML = renderList(packs, "resourcepack", "No server resource packs installed.");
+  }
+
+  async function saveServerConfig() {
+    if (!activeConfigServerId || !activeServerSettings) return;
+    const settings = {
+      ...activeServerSettings,
+      motd: document.getElementById("scMotd").value.trim() || "A RustCraft Horizon Server",
+      port: parseInt(document.getElementById("scPort").value, 10) || 25565,
+      max_players: parseInt(document.getElementById("scMaxPlayers").value, 10) || 20,
+      game_mode: document.getElementById("scGameMode").value,
+      difficulty: document.getElementById("scDifficulty").value,
+      view_distance: parseInt(document.getElementById("scViewDist").value, 10) || 10,
+      simulation_distance: parseInt(document.getElementById("scSimDist").value, 10) || 10,
+      hardcore: document.getElementById("scHardcore").classList.contains("on"),
+      online_mode: !document.getElementById("scOffline").classList.contains("on"),
+      whitelist: document.getElementById("scWhitelist").classList.contains("on"),
+      accept_older_clients: document.getElementById("scOlderClients").classList.contains("on"),
+      parallel_tick: document.getElementById("scParallel").classList.contains("on"),
+      low_memory: document.getElementById("scLowMem").classList.contains("on"),
+      legacy_combat: document.getElementById("scLegacyPvp").classList.contains("on"),
+      generate_structures: document.getElementById("scStructures").classList.contains("on"),
+    };
+    try {
+      const res = await api("save_server_settings", { id: activeConfigServerId, settings });
+      if (res.servers) { state.hosted_servers = res.servers; renderHostedServers(); }
+      toast("Server settings saved! Restart server to apply.");
+    } catch (e) { toast(e.message, true); }
+  }
+
+  async function importServerContent(kind) {
+    try {
+      const res = await api("import_server_content", { id: activeConfigServerId, kind });
+      if (res.imported) {
+        renderServerContentLists(res.mods || [], res.resourcepacks || []);
+        toast("Added " + res.imported);
+      }
+    } catch (e) { toast(e.message, true); }
+  }
+  async function toggleServerContent(kind, file_name) {
+    try {
+      const res = await api("toggle_server_content", { id: activeConfigServerId, kind, file_name });
+      renderServerContentLists(res.mods || [], res.resourcepacks || []);
+    } catch (e) { toast(e.message, true); }
+  }
+  async function deleteServerContent(kind, file_name) {
+    try {
+      const res = await api("delete_server_content", { id: activeConfigServerId, kind, file_name });
+      renderServerContentLists(res.mods || [], res.resourcepacks || []);
+      toast("Removed " + file_name);
+    } catch (e) { toast(e.message, true); }
+  }
+  async function reviveServerPlayer() {
+    const player = document.getElementById("scRevivePlayer").value.trim();
+    if (!player) return toast("Enter a player username to revive", true);
+    try {
+      const res = await api("server_revive", { id: activeConfigServerId, player });
+      toast(res.message || "Revived " + player);
+      document.getElementById("scRevivePlayer").value = "";
+    } catch (e) { toast(e.message, true); }
+  }
+  async function quickAdminCmd(prefix) {
+    const player = document.getElementById("scAdminPlayer").value.trim();
+    if (!player) return toast("Enter a player username", true);
+    await rawAdminCmd(prefix + " " + player);
+  }
+  async function rawAdminCmd(command) {
+    try {
+      const res = await api("hosted_server_cmd", { id: activeConfigServerId, command });
+      toast(res.output || ("Executed: " + command));
     } catch (e) { toast(e.message, true); }
   }
 

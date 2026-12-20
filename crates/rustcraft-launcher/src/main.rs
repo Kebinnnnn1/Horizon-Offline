@@ -16,8 +16,10 @@ use rustcraft_core::paths::RustCraftPaths;
 use rustcraft_core::piston::{download_piston_26_4, fetch_piston_26_4_info};
 use rustcraft_core::playit::PlayitManager;
 use rustcraft_core::server::{
-    create_hosted_server, delete_hosted_server, detect_lan_ip, list_hosted_servers, ping_server,
-    server_action, server_cmd, server_logs, CreateServerRequest,
+    create_hosted_server, delete_hosted_server, delete_server_content, detect_lan_ip,
+    import_server_content, list_hosted_servers, list_server_content, ping_server,
+    read_server_settings, revive_hardcore_player, server_action, server_cmd, server_logs,
+    toggle_server_content, write_server_settings, CreateServerRequest, ServerSettings,
 };
 use rustcraft_core::updater::{check_for_updates, download_and_apply_update};
 use rustcraft_core::windows_ops::{
@@ -691,6 +693,73 @@ fn handle_api(state: &Arc<AppState>, cmd: &str, payload: &Value) -> Result<Value
             delete_hosted_server(&state.paths, id)?;
             push_log(state, "warn", "server", format!("Deleted hosted server '{}'.", id));
             Ok(json!({ "servers": list_hosted_servers(&state.paths) }))
+        }
+        "get_server_settings" => {
+            let id = payload["id"].as_str().unwrap_or("");
+            let settings = read_server_settings(&state.paths, id)?;
+            let mods = list_server_content(&state.paths, id, "mod")?;
+            let packs = list_server_content(&state.paths, id, "resourcepack")?;
+            Ok(json!({
+                "settings": settings,
+                "mods": mods,
+                "resourcepacks": packs,
+            }))
+        }
+        "save_server_settings" => {
+            let id = payload["id"].as_str().unwrap_or("");
+            let settings: ServerSettings =
+                serde_json::from_value(payload["settings"].clone()).map_err(|e| e.to_string())?;
+            write_server_settings(&state.paths, id, &settings)?;
+            push_log(state, "ok", "server", format!("Saved server.toml settings for '{}'.", id));
+            Ok(json!({ "saved": true, "servers": list_hosted_servers(&state.paths) }))
+        }
+        "server_revive" => {
+            let id = payload["id"].as_str().unwrap_or("");
+            let player = payload["player"].as_str().unwrap_or("");
+            let out = revive_hardcore_player(&state.paths, id, player)?;
+            push_log(state, "ok", "server", format!("[{}] Revived '{}'", id, player));
+            Ok(json!({ "message": out }))
+        }
+        "import_server_content" => {
+            let id = payload["id"].as_str().unwrap_or("");
+            let kind = payload["kind"].as_str().unwrap_or("mod");
+            let title = if kind == "mod" {
+                "Import Server Mod (.hmod / .wasm / .zip)"
+            } else {
+                "Import Server Resource Pack (.zip)"
+            };
+            let picked = rfd::FileDialog::new().set_title(title).pick_file();
+            if let Some(src) = picked {
+                let imported = import_server_content(&state.paths, id, kind, &src)?;
+                push_log(state, "ok", "server", format!("[{}] Imported {} '{}'", id, kind, imported));
+                Ok(json!({
+                    "imported": imported,
+                    "mods": list_server_content(&state.paths, id, "mod")?,
+                    "resourcepacks": list_server_content(&state.paths, id, "resourcepack")?,
+                }))
+            } else {
+                Ok(json!({ "imported": Value::Null }))
+            }
+        }
+        "toggle_server_content" => {
+            let id = payload["id"].as_str().unwrap_or("");
+            let kind = payload["kind"].as_str().unwrap_or("mod");
+            let file_name = payload["file_name"].as_str().unwrap_or("");
+            toggle_server_content(&state.paths, id, kind, file_name)?;
+            Ok(json!({
+                "mods": list_server_content(&state.paths, id, "mod")?,
+                "resourcepacks": list_server_content(&state.paths, id, "resourcepack")?,
+            }))
+        }
+        "delete_server_content" => {
+            let id = payload["id"].as_str().unwrap_or("");
+            let kind = payload["kind"].as_str().unwrap_or("mod");
+            let file_name = payload["file_name"].as_str().unwrap_or("");
+            delete_server_content(&state.paths, id, kind, file_name)?;
+            Ok(json!({
+                "mods": list_server_content(&state.paths, id, "mod")?,
+                "resourcepacks": list_server_content(&state.paths, id, "resourcepack")?,
+            }))
         }
         "playit_install" => {
             let st = Arc::clone(state);

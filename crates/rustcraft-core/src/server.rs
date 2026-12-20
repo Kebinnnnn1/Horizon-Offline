@@ -32,6 +32,77 @@ pub struct CreateServerRequest {
     pub offline: bool,
     pub whitelist: bool,
     pub op_name: Option<String>,
+    #[serde(default)]
+    pub motd: Option<String>,
+    #[serde(default)]
+    pub max_players: Option<u32>,
+    #[serde(default)]
+    pub game_mode: Option<String>,
+    #[serde(default)]
+    pub difficulty: Option<String>,
+    #[serde(default)]
+    pub hardcore: Option<bool>,
+    #[serde(default)]
+    pub level_type: Option<String>,
+    #[serde(default)]
+    pub view_distance: Option<u32>,
+    #[serde(default)]
+    pub low_memory: Option<bool>,
+    #[serde(default)]
+    pub parallel_tick: Option<bool>,
+    #[serde(default)]
+    pub legacy_combat: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServerSettings {
+    pub motd: String,
+    pub port: u16,
+    pub max_players: u32,
+    pub online_mode: bool,
+    pub whitelist: bool,
+    pub view_distance: u32,
+    pub simulation_distance: u32,
+    pub accept_older_clients: bool,
+    pub world_name: String,
+    pub game_mode: String,
+    pub difficulty: String,
+    pub hardcore: bool,
+    pub generate_structures: bool,
+    pub low_memory: bool,
+    pub parallel_tick: bool,
+    pub legacy_combat: bool,
+}
+
+impl Default for ServerSettings {
+    fn default() -> Self {
+        Self {
+            motd: "A RustCraft Horizon Server".to_string(),
+            port: 25565,
+            max_players: 20,
+            online_mode: false,
+            whitelist: false,
+            view_distance: 10,
+            simulation_distance: 10,
+            accept_older_clients: false,
+            world_name: "world".to_string(),
+            game_mode: "survival".to_string(),
+            difficulty: "normal".to_string(),
+            hardcore: false,
+            generate_structures: true,
+            low_memory: false,
+            parallel_tick: true,
+            legacy_combat: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServerContentItem {
+    pub name: String,
+    pub file_name: String,
+    pub enabled: bool,
+    pub size_bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -260,6 +331,41 @@ pub fn create_hosted_server(
 
     if out.status.success() {
         ensure_server_toml_engine_paths(paths, &dir);
+        // Apply any custom wizard settings into server.toml right away
+        if let Ok(mut settings) = read_server_settings(paths, &clean_id) {
+            if let Some(ref motd) = req.motd {
+                if !motd.trim().is_empty() {
+                    settings.motd = motd.trim().to_string();
+                }
+            }
+            if let Some(mp) = req.max_players {
+                settings.max_players = mp.clamp(1, 500);
+            }
+            if let Some(ref gm) = req.game_mode {
+                settings.game_mode = gm.clone();
+            }
+            if let Some(ref diff) = req.difficulty {
+                settings.difficulty = diff.clone();
+            }
+            if let Some(hc) = req.hardcore {
+                settings.hardcore = hc;
+            }
+            if let Some(vd) = req.view_distance {
+                settings.view_distance = vd.clamp(2, 32);
+            }
+            if let Some(lm) = req.low_memory {
+                settings.low_memory = lm;
+            }
+            if let Some(pt) = req.parallel_tick {
+                settings.parallel_tick = pt;
+            }
+            if let Some(lc) = req.legacy_combat {
+                settings.legacy_combat = lc;
+            }
+            let _ = write_server_settings(paths, &clean_id, &settings);
+        }
+        let _ = fs::create_dir_all(dir.join("mods"));
+        let _ = fs::create_dir_all(dir.join("resourcepacks"));
         Ok(clean_id)
     } else {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -404,4 +510,258 @@ fn ensure_server_toml_engine_paths(paths: &RustCraftPaths, server_dir: &std::pat
         }
     }
     let _ = fs::write(&toml_path, out.join("\n"));
+}
+
+pub fn read_server_settings(paths: &RustCraftPaths, id: &str) -> Result<ServerSettings, String> {
+    let toml_path = paths.servers_dir().join(id).join("server.toml");
+    let content = fs::read_to_string(&toml_path)
+        .map_err(|e| format!("Cannot read server.toml: {}", e))?;
+
+    let mut s = ServerSettings::default();
+    let mut section = String::new();
+
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            section = trimmed.to_string();
+            continue;
+        }
+        let Some((k, raw_v)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = raw_v
+            .split('#')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_matches('"')
+            .trim_matches('\'');
+
+        match (section.as_str(), key) {
+            ("[server]", "motd") => s.motd = val.to_string(),
+            ("[server]", "port") => {
+                if let Ok(n) = val.parse() { s.port = n; }
+            }
+            ("[server]", "max_players") => {
+                if let Ok(n) = val.parse() { s.max_players = n; }
+            }
+            ("[server]", "online_mode") => s.online_mode = val == "true",
+            ("[server]", "whitelist") => s.whitelist = val == "true",
+            ("[server]", "view_distance") => {
+                if let Ok(n) = val.parse() { s.view_distance = n; }
+            }
+            ("[server]", "simulation_distance") => {
+                if let Ok(n) = val.parse() { s.simulation_distance = n; }
+            }
+            ("[server]", "accept_older_clients") => s.accept_older_clients = val == "true",
+            ("[world]", "name") => s.world_name = val.to_string(),
+            ("[world]", "game_mode") => s.game_mode = val.to_string(),
+            ("[world]", "difficulty") => s.difficulty = val.to_string(),
+            ("[world]", "hardcore") => s.hardcore = val == "true",
+            ("[world]", "generate_structures") => s.generate_structures = val == "true",
+            ("[engine]", "low_memory") => s.low_memory = val == "true",
+            ("[engine]", "parallel_tick") => s.parallel_tick = val == "true",
+            ("[combat]", "legacy") => s.legacy_combat = val == "true",
+            _ => {}
+        }
+    }
+    Ok(s)
+}
+
+pub fn write_server_settings(
+    paths: &RustCraftPaths,
+    id: &str,
+    s: &ServerSettings,
+) -> Result<(), String> {
+    let toml_path = paths.servers_dir().join(id).join("server.toml");
+    let content = fs::read_to_string(&toml_path)
+        .map_err(|e| format!("Cannot read server.toml: {}", e))?;
+
+    let mut out = Vec::new();
+    let mut section = String::new();
+    let mut saw_combat_section = false;
+    let mut wrote_legacy = false;
+
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            section = trimmed.to_string();
+            if section == "[combat]" {
+                saw_combat_section = true;
+            }
+            out.push(line.to_string());
+            continue;
+        }
+        if !trimmed.starts_with('#') {
+            if let Some((k, _)) = trimmed.split_once('=') {
+                let key = k.trim();
+                let replacement: Option<String> = match (section.as_str(), key) {
+                    ("[server]", "motd") => Some(format!("motd = \"{}\"", s.motd.replace('"', "\\\""))),
+                    ("[server]", "port") => Some(format!("port = {}", s.port)),
+                    ("[server]", "max_players") => Some(format!("max_players = {}", s.max_players)),
+                    ("[server]", "online_mode") => Some(format!("online_mode = {}", s.online_mode)),
+                    ("[server]", "whitelist") => Some(format!("whitelist = {}", s.whitelist)),
+                    ("[server]", "view_distance") => Some(format!("view_distance = {}", s.view_distance)),
+                    ("[server]", "simulation_distance") => Some(format!("simulation_distance = {}", s.simulation_distance)),
+                    ("[server]", "accept_older_clients") => Some(format!("accept_older_clients = {}", s.accept_older_clients)),
+                    ("[world]", "game_mode") => Some(format!("game_mode = \"{}\"", s.game_mode)),
+                    ("[world]", "difficulty") => Some(format!("difficulty = \"{}\"", s.difficulty)),
+                    ("[world]", "hardcore") => Some(format!("hardcore = {}", s.hardcore)),
+                    ("[world]", "generate_structures") => Some(format!("generate_structures = {}", s.generate_structures)),
+                    ("[engine]", "low_memory") => Some(format!("low_memory = {}", s.low_memory)),
+                    ("[engine]", "parallel_tick") => Some(format!("parallel_tick = {}", s.parallel_tick)),
+                    ("[combat]", "legacy") => {
+                        wrote_legacy = true;
+                        Some(format!("legacy = {}", s.legacy_combat))
+                    }
+                    _ => None,
+                };
+                if let Some(rep) = replacement {
+                    out.push(rep);
+                    continue;
+                }
+            }
+        }
+        out.push(line.to_string());
+    }
+
+    if s.legacy_combat && !saw_combat_section && !wrote_legacy {
+        out.push(String::new());
+        out.push("[combat]".to_string());
+        out.push("legacy = true".to_string());
+    }
+
+    fs::write(&toml_path, out.join("\n")).map_err(|e| e.to_string())
+}
+
+/// Revives a player on a Hardcore server by switching them from Spectator back to Survival
+/// and granting brief regeneration via `horizon-server cmd`.
+pub fn revive_hardcore_player(
+    paths: &RustCraftPaths,
+    id: &str,
+    player_name: &str,
+) -> Result<String, String> {
+    let player = player_name.trim();
+    if player.is_empty() || player.contains(char::is_whitespace) {
+        return Err("Enter a valid player username (no spaces).".to_string());
+    }
+    let r1 = server_cmd(paths, id, &format!("gamemode survival {}", player))?;
+    let _ = server_cmd(
+        paths,
+        id,
+        &format!("effect give {} minecraft:regeneration 5 2", player),
+    );
+    let _ = server_cmd(
+        paths,
+        id,
+        &format!("say {} has been revived!", player),
+    );
+    Ok(if r1.is_empty() {
+        format!("Revived '{}' back into Survival mode!", player)
+    } else {
+        r1
+    })
+}
+
+fn server_content_dir(paths: &RustCraftPaths, id: &str, kind: &str) -> Result<std::path::PathBuf, String> {
+    let sub = match kind {
+        "mod" => "mods",
+        "resourcepack" => "resourcepacks",
+        _ => return Err("Invalid server content kind".to_string()),
+    };
+    let dir = paths.servers_dir().join(id).join(sub);
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir)
+}
+
+pub fn list_server_content(
+    paths: &RustCraftPaths,
+    id: &str,
+    kind: &str,
+) -> Result<Vec<ServerContentItem>, String> {
+    let dir = server_content_dir(paths, id, kind)?;
+    let mut items = Vec::new();
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let file_name = entry.file_name().to_string_lossy().to_string();
+            if file_name.starts_with('.') {
+                continue;
+            }
+            let enabled = !file_name.ends_with(".disabled");
+            let name = file_name
+                .trim_end_matches(".disabled")
+                .trim_end_matches(".hmod")
+                .trim_end_matches(".wasm")
+                .trim_end_matches(".zip")
+                .to_string();
+            let size_bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            items.push(ServerContentItem {
+                name,
+                file_name,
+                enabled,
+                size_bytes,
+            });
+        }
+    }
+    items.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    Ok(items)
+}
+
+pub fn toggle_server_content(
+    paths: &RustCraftPaths,
+    id: &str,
+    kind: &str,
+    file_name: &str,
+) -> Result<bool, String> {
+    if file_name.contains("..") || file_name.contains('/') || file_name.contains('\\') {
+        return Err("Invalid filename".to_string());
+    }
+    let dir = server_content_dir(paths, id, kind)?;
+    let cur = dir.join(file_name);
+    let (next_name, enabled) = if file_name.ends_with(".disabled") {
+        (file_name.trim_end_matches(".disabled").to_string(), true)
+    } else {
+        (format!("{}.disabled", file_name), false)
+    };
+    fs::rename(cur, dir.join(next_name)).map_err(|e| e.to_string())?;
+    Ok(enabled)
+}
+
+pub fn delete_server_content(
+    paths: &RustCraftPaths,
+    id: &str,
+    kind: &str,
+    file_name: &str,
+) -> Result<(), String> {
+    if file_name.contains("..") || file_name.contains('/') || file_name.contains('\\') {
+        return Err("Invalid filename".to_string());
+    }
+    let dir = server_content_dir(paths, id, kind)?;
+    let target = dir.join(file_name);
+    if target.is_dir() {
+        fs::remove_dir_all(target).map_err(|e| e.to_string())
+    } else {
+        fs::remove_file(target).map_err(|e| e.to_string())
+    }
+}
+
+pub fn import_server_content(
+    paths: &RustCraftPaths,
+    id: &str,
+    kind: &str,
+    src: &std::path::Path,
+) -> Result<String, String> {
+    let dir = server_content_dir(paths, id, kind)?;
+    let fname = src
+        .file_name()
+        .ok_or("Invalid file")?
+        .to_string_lossy()
+        .to_string();
+    fs::copy(src, dir.join(&fname)).map_err(|e| e.to_string())?;
+    Ok(fname)
 }
