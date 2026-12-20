@@ -3021,7 +3021,7 @@ dependencies = [
 
 [[package]]
 name = "rustcraft-core"
-version = "1.0.9"
+version = "1.0.10"
 dependencies = [
  "chrono",
  "dirs",
@@ -3035,7 +3035,7 @@ dependencies = [
 
 [[package]]
 name = "rustcraft-installer"
-version = "1.0.9"
+version = "1.0.10"
 dependencies = [
  "rfd",
  "rustcraft-core",
@@ -3047,7 +3047,7 @@ dependencies = [
 
 [[package]]
 name = "rustcraft-launcher"
-version = "1.0.9"
+version = "1.0.10"
 dependencies = [
  "open",
  "rfd",

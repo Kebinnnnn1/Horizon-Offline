@@ -1,9 +1,13 @@
 use crate::paths::RustCraftPaths;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs;
 use std::net::{TcpStream, ToSocketAddrs, UdpSocket};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+static WATCHED_SERVERS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -173,6 +177,9 @@ pub fn list_hosted_servers(paths: &RustCraftPaths) -> Vec<HostedServerInfo> {
         let id = entry.file_name().to_string_lossy().to_string();
         let (port, world) = parse_server_toml(&dir.join("server.toml"));
         let (running, status_summary, tps, players) = query_server_status(paths, &dir);
+        if running {
+            ensure_chat_command_watcher(paths.clone(), id.clone());
+        }
 
         list.push(HostedServerInfo {
             id,
@@ -425,6 +432,9 @@ pub fn server_action(paths: &RustCraftPaths, id: &str, action: &str) -> Result<S
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
     if out.status.success() {
+        if action == "start" || action == "restart" {
+            ensure_chat_command_watcher(paths.clone(), id.to_string());
+        }
         Ok(if !stdout.is_empty() {
             stdout
         } else {
@@ -432,6 +442,100 @@ pub fn server_action(paths: &RustCraftPaths, id: &str, action: &str) -> Result<S
         })
     } else {
         Err(if !stderr.is_empty() { stderr } else { stdout })
+    }
+}
+
+/// Starts a lightweight background log watcher for a running server so OPs can type
+/// `!revive <name>` or `!revice <name>` directly in **in-game Minecraft chat** to revive
+/// dead Hardcore players (vanilla/Horizon blocks unregistered `/slash` commands in chat).
+pub fn ensure_chat_command_watcher(paths: RustCraftPaths, id: String) {
+    let set = WATCHED_SERVERS.get_or_init(|| Mutex::new(HashSet::new()));
+    {
+        let mut guard = set.lock().unwrap();
+        if !guard.insert(id.clone()) {
+            return;
+        }
+    }
+
+    std::thread::spawn(move || {
+        let log_file = paths.servers_dir().join(&id).join("logs").join("supervisor.log");
+        let latest_log = paths.servers_dir().join(&id).join("logs").join("latest.log");
+        let mut last_sup_len = fs::metadata(&log_file).map(|m| m.len()).unwrap_or(0);
+        let mut last_lat_len = fs::metadata(&latest_log).map(|m| m.len()).unwrap_or(0);
+
+        loop {
+            std::thread::sleep(Duration::from_millis(700));
+            let dir = paths.servers_dir().join(&id);
+            if !dir.exists() {
+                break;
+            }
+
+            for (path, offset) in [(&log_file, &mut last_sup_len), (&latest_log, &mut last_lat_len)] {
+                let Ok(meta) = fs::metadata(path) else { continue };
+                let len = meta.len();
+                if len < *offset {
+                    *offset = 0;
+                }
+                if len > *offset {
+                    if let Ok(mut f) = fs::File::open(path) {
+                        use std::io::{Read, Seek, SeekFrom};
+                        if f.seek(SeekFrom::Start(*offset)).is_ok() {
+                            let mut buf = String::new();
+                            if f.read_to_string(&mut buf).is_ok() {
+                                *offset = len;
+                                for line in buf.lines() {
+                                    handle_chat_line(&paths, &id, line);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(set) = WATCHED_SERVERS.get() {
+            set.lock().unwrap().remove(&id);
+        }
+    });
+}
+
+fn is_server_op(paths: &RustCraftPaths, id: &str, player: &str) -> bool {
+    let ops_path = paths.servers_dir().join(id).join("ops.json");
+    let Ok(txt) = fs::read_to_string(ops_path) else {
+        return true; // If ops.json doesn't exist yet, allow
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) else {
+        return false;
+    };
+    val.as_array()
+        .map(|arr| {
+            arr.iter().any(|entry| {
+                entry["name"]
+                    .as_str()
+                    .map(|n| n.eq_ignore_ascii_case(player))
+                    .unwrap_or(false)
+            })
+        })
+        .unwrap_or(false)
+}
+
+fn handle_chat_line(paths: &RustCraftPaths, id: &str, line: &str) {
+    // Match standard Minecraft chat format: `<PlayerName> !revive Target` or `<PlayerName> !revice Target`
+    let Some(lt) = line.find('<') else { return };
+    let rest = &line[lt + 1..];
+    let Some(gt) = rest.find('>') else { return };
+    let sender = rest[..gt].trim();
+    let msg = rest[gt + 1..].trim();
+    let lower = msg.to_lowercase();
+
+    for prefix in ["!revive ", "!revice "] {
+        if lower.starts_with(prefix) {
+            let target = msg[prefix.len()..].split_whitespace().next().unwrap_or("");
+            if !target.is_empty() && is_server_op(paths, id, sender) {
+                let _ = revive_hardcore_player(paths, id, target);
+            }
+            break;
+        }
     }
 }
 
