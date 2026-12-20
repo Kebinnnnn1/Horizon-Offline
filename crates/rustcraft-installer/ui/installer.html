@@ -1,0 +1,638 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>RustCraft Setup</title>
+<style>
+  :root {
+    --bg: #F3F6F8;
+    --card: #FFFFFF;
+    --muted: #F8FAFC;
+    --ink: #0F0F10;
+    --ink-2: #26272B;
+    --ink-muted: #6B7280;
+    --border: rgba(15, 15, 16, 0.08);
+    --border-strong: rgba(15, 15, 16, 0.14);
+    --primary: #FF5A00;
+    --primary-light: #FFAA00;
+    --primary-soft: rgba(255, 90, 0, 0.06);
+    --primary-soft-border: rgba(255, 90, 0, 0.28);
+    --success: #16A34A;
+    --danger: #DC2626;
+    --danger-soft: rgba(220, 38, 38, 0.08);
+    --shadow-sm: 0 1px 2px rgba(15, 15, 16, 0.04), 0 4px 12px rgba(15, 15, 16, 0.03);
+    --shadow-cta: 0 8px 24px -4px rgba(255, 90, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+    --font-sans: "Inter", "Plus Jakarta Sans", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-display: "Plus Jakarta Sans", "Inter", "Segoe UI", sans-serif;
+    --font-mono: "JetBrains Mono", "Cascadia Code", "Consolas", monospace;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    height: 100vh;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    font-optical-sizing: auto;
+    font-synthesis: none;
+    user-select: none;
+  }
+  input, .report-box { user-select: text; }
+  body {
+    font-family: var(--font-sans);
+    background: var(--bg);
+    color: var(--ink);
+    border: 1px solid rgba(15, 15, 16, 0.12);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+  ::-webkit-scrollbar { width: 5px; height: 5px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: rgba(15, 15, 16, 0.14); border-radius: 999px; }
+  h1, h2, h3, .brand, .mode-title { font-family: var(--font-display); }
+
+  .win-titlebar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 16px 12px 24px;
+    border-bottom: 1px solid var(--border);
+    background: rgba(243, 246, 248, 0.92);
+    flex-shrink: 0;
+  }
+  .win-controls { display: flex; align-items: center; gap: 4px; }
+  .win-btn {
+    width: 30px;
+    height: 28px;
+    border: none;
+    background: transparent;
+    color: var(--ink-muted);
+    border-radius: 8px;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease, transform 0.12s ease;
+  }
+  .win-btn:hover { background: rgba(15, 15, 16, 0.07); color: var(--ink); }
+  .win-btn:active { transform: scale(0.92); }
+  .win-btn.close:hover { background: #EF4444; color: #FFFFFF; }
+  .inst-content {
+    flex: 1;
+    overflow-y: auto;
+    padding: 20px 24px;
+    animation: fadeSlide 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  @keyframes fadeSlide { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+  .inst-footer {
+    padding: 14px 24px;
+    border-top: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.7);
+    flex-shrink: 0;
+  }
+
+  .header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    font-weight: 600;
+    font-size: 18px;
+    letter-spacing: -0.02em;
+  }
+  .brand-mark {
+    width: 36px;
+    height: 36px;
+    border-radius: 11px;
+    background: linear-gradient(135deg, var(--primary-light), var(--primary));
+    box-shadow: 0 4px 12px rgba(255, 90, 0, 0.3);
+    display: grid;
+    place-items: center;
+    color: #fff;
+  }
+  .eyebrow {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink-muted);
+  }
+
+  .mode-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 12px;
+  }
+  .mode-card {
+    background: var(--card);
+    border: 1.5px solid var(--border);
+    border-radius: 14px;
+    padding: 14px;
+    cursor: pointer;
+    transition: all 0.16s ease;
+    box-shadow: var(--shadow-sm);
+    text-align: left;
+  }
+  .mode-card:hover { border-color: var(--primary-soft-border); }
+  .mode-card.active {
+    border-color: var(--primary);
+    background: linear-gradient(180deg, rgba(255, 90, 0, 0.055), #FFFFFF);
+  }
+  .mode-card.danger.active {
+    border-color: var(--danger);
+    background: linear-gradient(180deg, rgba(220, 38, 38, 0.055), #FFFFFF);
+  }
+  .mode-title { font-weight: 600; font-size: 14px; margin-bottom: 4px; }
+  .mode-desc { font-size: 12px; color: var(--ink-muted); line-height: 1.4; }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 20px;
+    box-shadow: var(--shadow-sm);
+  }
+
+  .stack { display: flex; flex-direction: column; gap: 12px; }
+  .row { display: flex; align-items: center; gap: 10px; }
+  .between { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+
+  .label { font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+  .input {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    padding: 9px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--border-strong);
+    background: var(--muted);
+    color: var(--ink);
+    flex: 1;
+    outline: none;
+  }
+  .input:focus { border-color: var(--primary); background: #fff; }
+
+  .opt-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 12px;
+    border-radius: 11px;
+    background: var(--muted);
+    border: 1px solid var(--border);
+  }
+  .opt-title { font-size: 13.5px; font-weight: 600; }
+  .opt-sub { font-size: 12px; color: var(--ink-muted); margin-top: 2px; }
+
+  .switch {
+    position: relative;
+    width: 40px;
+    height: 22px;
+    border-radius: 999px;
+    background: #D1D5DB;
+    border: none;
+    cursor: pointer;
+    transition: background 0.16s;
+    flex-shrink: 0;
+  }
+  .switch.on { background: var(--primary); }
+  .switch::after {
+    content: "";
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: #fff;
+    transition: transform 0.16s;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.18);
+  }
+  .switch.on::after { transform: translateX(18px); }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    font-family: inherit;
+    font-size: 13.5px;
+    font-weight: 500;
+    padding: 10px 20px;
+    border-radius: 12px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all 0.16s ease;
+  }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn-primary {
+    background: linear-gradient(135deg, var(--primary-light), var(--primary));
+    color: #fff;
+    box-shadow: var(--shadow-cta);
+  }
+  .btn-danger {
+    background: var(--danger);
+    color: #fff;
+    box-shadow: 0 6px 18px rgba(220, 38, 38, 0.28);
+  }
+  .btn-secondary {
+    background: var(--card);
+    color: var(--ink);
+    border-color: var(--border-strong);
+  }
+  .btn-sm { padding: 7px 12px; font-size: 12.5px; border-radius: 9px; }
+
+  .progress-wrap { display: none; margin-top: 14px; }
+  .progress-wrap.visible { display: block; }
+  .progress-track { width: 100%; height: 8px; border-radius: 999px; background: #E5E7EB; overflow: hidden; }
+  .progress-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--primary-light), var(--primary));
+    transition: width 0.2s ease;
+  }
+  .progress-text { font-family: var(--font-mono); font-size: 12px; color: var(--ink-muted); margin-top: 6px; }
+
+  .report-box {
+    display: none;
+    margin-top: 12px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    background: #F0FDF4;
+    border: 1px solid rgba(22, 163, 74, 0.25);
+    color: #166534;
+    font-size: 12.5px;
+    line-height: 1.55;
+  }
+  .report-box.error {
+    background: #FEF2F2;
+    border-color: rgba(220, 38, 38, 0.25);
+    color: #991B1B;
+  }
+</style>
+</head>
+<body>
+  <div class="win-titlebar" id="instTitlebar">
+    <div class="brand">
+      <div class="brand-mark">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
+          <polyline points="3.27 6.96 12 12.01 20.73 6.96"/>
+          <line x1="12" y1="22.08" x2="12" y2="12"/>
+        </svg>
+      </div>
+      <div>
+        <div>RustCraft Setup</div>
+        <div class="eyebrow" id="versionTag">[ HORIZON RUST ENGINE 26.4 ]</div>
+      </div>
+    </div>
+    <div class="row" style="gap: 12px;">
+      <span class="eyebrow" id="statusBadge">[ READY ]</span>
+      <div class="win-controls">
+        <button class="win-btn" onclick="api('win_min')" title="Minimize">
+          <svg width="12" height="12" viewBox="0 0 12 12"><line x1="2" y1="6" x2="10" y2="6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+        </button>
+        <button class="win-btn" onclick="api('win_max')" title="Maximize / Restore">
+          <svg width="11" height="11" viewBox="0 0 12 12"><rect x="2" y="2" width="8" height="8" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.35"/></svg>
+        </button>
+        <button class="win-btn close" onclick="api('win_close')" title="Close">
+          <svg width="11" height="11" viewBox="0 0 12 12"><path d="M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div class="inst-content">
+  <div class="stack" style="gap: 16px;">
+
+    <!-- Mode Selector -->
+    <div class="mode-grid">
+      <button class="mode-card active" data-mode="install" onclick="setMode('install')">
+        <div class="mode-title">Install / Update</div>
+        <div class="mode-desc">Scaffold folders, install RustCraft, and preserve existing worlds &amp; mods.</div>
+      </button>
+      <button class="mode-card" data-mode="clean_install" onclick="setMode('clean_install')">
+        <div class="mode-title">Clean Install</div>
+        <div class="mode-desc">Wipe all old files, cache, &amp; rules first, then install completely fresh.</div>
+      </button>
+      <button class="mode-card danger" data-mode="uninstall" onclick="setMode('uninstall')">
+        <div class="mode-title" style="color: var(--danger);">Clean Uninstall</div>
+        <div class="mode-desc">Remove every file, shortcut, registry key, &amp; firewall rule with zero traces.</div>
+      </button>
+    </div>
+
+    <!-- Main Panel -->
+    <div class="card stack">
+      <div>
+        <div class="label" style="margin-bottom: 6px;">Install Directory</div>
+        <div class="row">
+          <input class="input" id="installDir" />
+          <button class="btn btn-secondary btn-sm" onclick="pickDir()">Browse</button>
+        </div>
+      </div>
+
+      <!-- Install Options -->
+      <div id="installOptions" class="stack" style="gap: 9px;">
+        <div class="opt-row">
+          <div>
+            <div class="opt-title">Allow Windows Firewall</div>
+            <div class="opt-sub">Creates allow rules for Horizon Client, Server (25565 TCP/UDP), and Playit.gg.</div>
+          </div>
+          <button class="switch on" id="optFirewall" onclick="this.classList.toggle('on')"></button>
+        </div>
+        <div class="opt-row">
+          <div>
+            <div class="opt-title">Download Horizon Engine 26.4 now (~71 MB)</div>
+            <div class="opt-sub">Pre-installs the Rust game engine &amp; server binaries during setup.</div>
+          </div>
+          <button class="switch on" id="optEngine" onclick="this.classList.toggle('on')"></button>
+        </div>
+        <div class="opt-row">
+          <div>
+            <div class="opt-title">Create Desktop &amp; Start Menu Shortcuts</div>
+            <div class="opt-sub">Adds RustCraft to your Desktop and Start Menu (tracked for Clean Uninstall).</div>
+          </div>
+          <button class="switch on" id="optShortcuts" onclick="this.classList.toggle('on')"></button>
+        </div>
+      </div>
+
+      <!-- Uninstall Options -->
+      <div id="uninstallOptions" class="stack" style="display: none; gap: 10px;">
+        <div class="row" style="gap: 8px; flex-wrap: wrap;">
+          <button class="btn btn-danger btn-sm" type="button" id="presetFullClean" onclick="applyUninstallPreset('full')">Full Clean (Zero Traces)</button>
+          <button class="btn btn-secondary btn-sm" type="button" id="presetKeepData" onclick="applyUninstallPreset('keep_data')">Keep Worlds, Mods &amp; Piston 26.4</button>
+          <button class="btn btn-secondary btn-sm" type="button" id="presetCustom" onclick="applyUninstallPreset('custom')">Custom (Pick Items)</button>
+        </div>
+
+        <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;">
+          <label class="opt-row" style="cursor: pointer; padding: 8px 11px;">
+            <div>
+              <div class="opt-title" style="font-size: 12.5px;">App, Config &amp; Shortcuts</div>
+              <div class="opt-sub" style="font-size: 11px;">Binaries, registry, WebView cache</div>
+            </div>
+            <input type="checkbox" id="uCore" checked style="accent-color: var(--danger); width: 16px; height: 16px;" />
+          </label>
+          <label class="opt-row" style="cursor: pointer; padding: 8px 11px;">
+            <div>
+              <div class="opt-title" style="font-size: 12.5px;">Horizon Engine &amp; Resources</div>
+              <div class="opt-sub" style="font-size: 11px;">engine/ and resources/ folders</div>
+            </div>
+            <input type="checkbox" id="uEngine" checked style="accent-color: var(--danger); width: 16px; height: 16px;" />
+          </label>
+          <label class="opt-row" style="cursor: pointer; padding: 8px 11px;">
+            <div>
+              <div class="opt-title" style="font-size: 12.5px;">Managed Tools</div>
+              <div class="opt-sub" style="font-size: 11px;">Portable Java 25 &amp; Playit.gg</div>
+            </div>
+            <input type="checkbox" id="uTools" checked style="accent-color: var(--danger); width: 16px; height: 16px;" />
+          </label>
+          <label class="opt-row" style="cursor: pointer; padding: 8px 11px;">
+            <div>
+              <div class="opt-title" style="font-size: 12.5px;">Windows Firewall Rules</div>
+              <div class="opt-sub" style="font-size: 11px;">Remove RustCraft firewall rules</div>
+            </div>
+            <input type="checkbox" id="uFirewall" checked style="accent-color: var(--danger); width: 16px; height: 16px;" />
+          </label>
+          <label class="opt-row" style="cursor: pointer; padding: 8px 11px;">
+            <div>
+              <div class="opt-title" style="font-size: 12.5px;">Minecraft 26.4 Piston Files</div>
+              <div class="opt-sub" style="font-size: 11px;">Downloaded client/server/sounds</div>
+            </div>
+            <input type="checkbox" id="uPiston" checked style="accent-color: var(--danger); width: 16px; height: 16px;" />
+          </label>
+          <label class="opt-row" style="cursor: pointer; padding: 8px 11px;">
+            <div>
+              <div class="opt-title" style="font-size: 12.5px;">Worlds &amp; Backups</div>
+              <div class="opt-sub" style="font-size: 11px;">game/saves/ and world backups</div>
+            </div>
+            <input type="checkbox" id="uWorlds" checked style="accent-color: var(--danger); width: 16px; height: 16px;" />
+          </label>
+          <label class="opt-row" style="cursor: pointer; padding: 8px 11px;">
+            <div>
+              <div class="opt-title" style="font-size: 12.5px;">Mods &amp; Resource Packs</div>
+              <div class="opt-sub" style="font-size: 11px;">game/mods/, packs &amp; shaders</div>
+            </div>
+            <input type="checkbox" id="uMods" checked style="accent-color: var(--danger); width: 16px; height: 16px;" />
+          </label>
+          <label class="opt-row" style="cursor: pointer; padding: 8px 11px;">
+            <div>
+              <div class="opt-title" style="font-size: 12.5px;">Hosted Servers</div>
+              <div class="opt-sub" style="font-size: 11px;">Local Horizon server instances</div>
+            </div>
+            <input type="checkbox" id="uServers" checked style="accent-color: var(--danger); width: 16px; height: 16px;" />
+          </label>
+        </div>
+      </div>
+
+      <div class="progress-wrap" id="progressWrap">
+        <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
+        <div class="progress-text" id="progressText">Preparing...</div>
+      </div>
+
+      <div class="report-box" id="reportBox"></div>
+    </div>
+  </div>
+  </div>
+
+  <!-- Footer Actions -->
+  <div class="between inst-footer">
+    <button class="btn btn-secondary" onclick="api('close')">Close</button>
+    <div class="row">
+      <button class="btn btn-secondary" id="btnLaunchAfter" style="display: none;" onclick="launchInstalled()">Launch RustCraft</button>
+      <button class="btn btn-primary" id="btnAction" onclick="runAction()">Install RustCraft</button>
+    </div>
+  </div>
+
+<script>
+  let mode = "install";
+  let progressTimer = null;
+
+  async function api(cmd, payload = {}) {
+    const res = await fetch("/api/" + cmd, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    if (!json.ok) throw new Error(json.error || "Operation failed");
+    return json.data;
+  }
+
+  function startProgressPolling() {
+    const wrap = document.getElementById("progressWrap");
+    wrap.classList.add("visible");
+    stopProgressPolling();
+    progressTimer = setInterval(async () => {
+      try {
+        const p = await api("progress");
+        if (p && p.message) {
+          document.getElementById("progressFill").style.width =
+            Math.round(Math.max(0, Math.min(1, p.fraction || 0)) * 100) + "%";
+          document.getElementById("progressText").textContent = p.message;
+        }
+      } catch {}
+    }, 250);
+  }
+
+  function stopProgressPolling() {
+    if (progressTimer) {
+      clearInterval(progressTimer);
+      progressTimer = null;
+    }
+  }
+
+  function setMode(m) {
+    mode = m;
+    document.querySelectorAll(".mode-card").forEach(c => c.classList.toggle("active", c.dataset.mode === m));
+    const isUninst = m === "uninstall";
+    document.getElementById("installOptions").style.display = isUninst ? "none" : "flex";
+    document.getElementById("uninstallOptions").style.display = isUninst ? "flex" : "none";
+    const btn = document.getElementById("btnAction");
+    if (isUninst) {
+      btn.className = "btn btn-danger";
+      btn.textContent = "Clean Uninstall (Zero Traces)";
+    } else if (m === "clean_install") {
+      btn.className = "btn btn-primary";
+      btn.textContent = "Run Clean Install";
+    } else {
+      btn.className = "btn btn-primary";
+      btn.textContent = "Install RustCraft";
+    }
+    document.getElementById("reportBox").style.display = "none";
+  }
+
+  function applyUninstallPreset(preset) {
+    const set = (id, v) => { document.getElementById(id).checked = v; };
+    if (preset === "full") {
+      ["uCore","uEngine","uTools","uFirewall","uPiston","uWorlds","uMods","uServers"].forEach(id => set(id, true));
+    } else if (preset === "keep_data") {
+      set("uCore", true); set("uEngine", true); set("uTools", true); set("uFirewall", true);
+      set("uPiston", false); set("uWorlds", false); set("uMods", false); set("uServers", false);
+    } else {
+      set("uCore", true); set("uEngine", false); set("uTools", false); set("uFirewall", false);
+      set("uPiston", false); set("uWorlds", false); set("uMods", false); set("uServers", false);
+    }
+    const btn = document.getElementById("btnAction");
+    if (mode === "uninstall") {
+      btn.textContent = preset === "full" ? "Full Clean Uninstall (Zero Traces)" : "Run Selected Uninstall";
+    }
+  }
+
+  async function pickDir() {
+    const res = await api("pick_dir");
+    if (res.path) document.getElementById("installDir").value = res.path;
+  }
+
+  async function runAction() {
+    const btn = document.getElementById("btnAction");
+    const reportBox = document.getElementById("reportBox");
+    const launchBtn = document.getElementById("btnLaunchAfter");
+    btn.disabled = true;
+    reportBox.style.display = "none";
+    launchBtn.style.display = "none";
+    startProgressPolling();
+
+    try {
+      const install_dir = document.getElementById("installDir").value.trim();
+      if (mode === "uninstall") {
+        const options = {
+          remove_app_core: document.getElementById("uCore").checked,
+          remove_engine: document.getElementById("uEngine").checked,
+          remove_tools: document.getElementById("uTools").checked,
+          remove_firewall: document.getElementById("uFirewall").checked,
+          remove_piston: document.getElementById("uPiston").checked,
+          remove_worlds: document.getElementById("uWorlds").checked,
+          remove_mods_packs: document.getElementById("uMods").checked,
+          remove_servers: document.getElementById("uServers").checked,
+        };
+        const res = await api("run_uninstall", { install_dir, options });
+        reportBox.className = "report-box";
+        reportBox.innerHTML = `<strong>${res.full_wipe ? "Full Clean Uninstall Complete:" : "Custom Uninstall Complete:"}</strong><br/>• ` + (res.report || []).join("<br/>• ");
+        reportBox.style.display = "block";
+        document.getElementById("statusBadge").textContent = "[ UNINSTALLED ]";
+      } else {
+        const shortcuts = document.getElementById("optShortcuts").classList.contains("on");
+        const res = await api("run_install", {
+          install_dir,
+          clean_install: mode === "clean_install",
+          allow_firewall: document.getElementById("optFirewall").classList.contains("on"),
+          desktop_shortcut: shortcuts,
+          start_menu_shortcut: shortcuts,
+          download_engine: document.getElementById("optEngine").classList.contains("on"),
+        });
+        reportBox.className = "report-box";
+        reportBox.innerHTML = "<strong>Installation Complete:</strong><br/>• " + (res.report || []).join("<br/>• ");
+        reportBox.style.display = "block";
+        launchBtn.style.display = "inline-flex";
+        document.getElementById("statusBadge").textContent = "[ INSTALLED ]";
+      }
+    } catch (e) {
+      reportBox.className = "report-box error";
+      reportBox.textContent = "Error: " + e.message;
+      reportBox.style.display = "block";
+    } finally {
+      stopProgressPolling();
+      try {
+        const p = await api("progress");
+        if (p && p.message) {
+          document.getElementById("progressFill").style.width =
+            Math.round(Math.max(0, Math.min(1, p.fraction || 0)) * 100) + "%";
+          document.getElementById("progressText").textContent = p.message;
+        }
+      } catch {}
+      btn.disabled = false;
+    }
+  }
+
+  async function launchInstalled() {
+    try {
+      await api("launch_installed", { install_dir: document.getElementById("installDir").value.trim() });
+    } catch (e) {
+      const box = document.getElementById("reportBox");
+      box.className = "report-box error";
+      box.textContent = e.message;
+      box.style.display = "block";
+    }
+  }
+
+  async function boot() {
+    try {
+      const info = await api("init");
+      document.getElementById("installDir").value = info.default_dir || "";
+      document.getElementById("versionTag").textContent = `[ HORIZON ENGINE ${info.horizon_version} • v${info.app_version} ]`;
+      if (info.already_installed) {
+        document.getElementById("statusBadge").textContent = "[ INSTALLED ]";
+      }
+      setMode(info.initial_mode || "install");
+    } catch (e) {
+      const box = document.getElementById("reportBox");
+      box.className = "report-box error";
+      box.textContent = "Startup error: " + (e?.message || e);
+      box.style.display = "block";
+    }
+  }
+  const instBar = document.getElementById("instTitlebar");
+  instBar.addEventListener("mousedown", (e) => {
+    if (e.button !== 0 || e.target.closest("button")) return;
+    api("win_drag").catch(() => {});
+  });
+  instBar.addEventListener("dblclick", (e) => {
+    if (e.target.closest("button")) return;
+    api("win_max").catch(() => {});
+  });
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", boot);
+  } else {
+    boot();
+  }
+</script>
+</body>
+</html>

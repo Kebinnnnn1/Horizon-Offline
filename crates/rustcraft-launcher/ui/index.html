@@ -1,0 +1,2429 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>RustCraft — Horizon Offline Launcher</title>
+<style>
+  :root {
+    --bg: #F3F6F8;
+    --card: #FFFFFF;
+    --muted: #F8FAFC;
+    --ink: #0F0F10;
+    --ink-2: #26272B;
+    --ink-muted: #6B7280;
+    --border: rgba(15, 15, 16, 0.08);
+    --border-strong: rgba(15, 15, 16, 0.14);
+    --primary: #FF5A00;
+    --primary-light: #FFAA00;
+    --primary-soft: rgba(255, 90, 0, 0.06);
+    --primary-soft-border: rgba(255, 90, 0, 0.25);
+    --success: #16A34A;
+    --success-soft: rgba(22, 163, 74, 0.10);
+    --danger: #DC2626;
+    --danger-soft: rgba(220, 38, 38, 0.09);
+    --radius: 16px;
+    --radius-sm: 10px;
+    --shadow-sm: 0 1px 2px rgba(15, 15, 16, 0.04), 0 4px 12px rgba(15, 15, 16, 0.03);
+    --shadow-md: 0 4px 16px rgba(15, 15, 16, 0.06), 0 1px 3px rgba(15, 15, 16, 0.04);
+    --shadow-cta: 0 8px 24px -4px rgba(255, 90, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+    --font-sans: "Inter", "Plus Jakarta Sans", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-display: "Plus Jakarta Sans", "Inter", "Segoe UI", sans-serif;
+    --font-mono: "JetBrains Mono", "Cascadia Code", "Consolas", monospace;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    height: 100vh;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    font-optical-sizing: auto;
+    font-synthesis: none;
+    user-select: none;
+  }
+  input, textarea, .console-body, .console-box { user-select: text; }
+  body {
+    font-family: var(--font-sans);
+    background: var(--bg);
+    color: var(--ink);
+    border: 1px solid rgba(15, 15, 16, 0.12);
+  }
+  h1, h2, h3, .brand, .hero-title, .section-title, .modal-title { font-family: var(--font-display); }
+
+  /* Custom Ultra-Clean Scrollbar (Removes Stock Scroll UI) */
+  ::-webkit-scrollbar { width: 5px; height: 5px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    background: rgba(15, 15, 16, 0.14);
+    border-radius: 999px;
+    transition: background 0.2s;
+  }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(255, 90, 0, 0.45); }
+  .console-body::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.16); }
+
+  /* App Shell: Workspace Column (Navbar + Main) + Smooth Animated Console Sidebar */
+  .app-shell {
+    display: flex;
+    height: 100%;
+    width: 100%;
+    overflow: hidden;
+  }
+  .workspace-col {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  /* Frameless Native App Titlebar / Navbar */
+  .navbar {
+    flex-shrink: 0;
+    height: 54px;
+    background: rgba(243, 246, 248, 0.92);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border-bottom: 1px solid var(--border);
+    container-type: inline-size;
+    container-name: nav;
+  }
+  .navbar-inner {
+    width: 100%;
+    height: 100%;
+    padding: 0 120px 0 18px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    transition: padding-right 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .app-shell.console-open .navbar-inner {
+    padding-right: 16px;
+  }
+  @container nav (max-width: 820px) {
+    .brand-badge { display: none; }
+    #navLaunchBtn { display: none; }
+    .nav-btn { padding: 6px 11px; font-size: 12.5px; }
+  }
+  @container nav (max-width: 660px) {
+    #navPlayerName { display: none; }
+    .player-pill { padding: 4px; }
+    .brand span:first-of-type { font-size: 15px; }
+  }
+  .drag-region { cursor: default; }
+
+  /* Pinned Native Window Controls (Never Overlapped) */
+  .win-controls-fixed {
+    position: fixed;
+    top: 11px;
+    right: 12px;
+    z-index: 55;
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    padding: 2px;
+    border-radius: 9px;
+  }
+  .win-btn {
+    width: 30px;
+    height: 28px;
+    border: none;
+    background: transparent;
+    color: var(--ink-muted);
+    border-radius: 8px;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease, transform 0.12s ease;
+  }
+  .win-btn:hover { background: rgba(15, 15, 16, 0.08); color: var(--ink); }
+  .win-btn:active { transform: scale(0.92); }
+  .win-btn.close:hover { background: #EF4444; color: #FFFFFF; }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 600;
+    font-size: 17px;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+    user-select: none;
+  }
+  .brand-mark {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    background: linear-gradient(135deg, #FFAA00 0%, #FF5A00 100%);
+    box-shadow: 0 4px 12px rgba(255, 90, 0, 0.28);
+    display: grid;
+    place-items: center;
+    color: #fff;
+  }
+  .brand-badge {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--primary-soft);
+    color: var(--primary);
+    border: 1px solid var(--primary-soft-border);
+  }
+
+  .nav-links {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    background: rgba(255, 255, 255, 0.85);
+    border: 1px solid var(--border);
+    padding: 4px;
+    border-radius: 999px;
+    box-shadow: var(--shadow-sm);
+  }
+  .nav-btn {
+    border: none;
+    background: transparent;
+    color: var(--ink-muted);
+    font-family: inherit;
+    font-size: 13.5px;
+    font-weight: 500;
+    padding: 7px 16px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: all 0.16s ease;
+  }
+  .nav-btn:hover { color: var(--ink); }
+  .nav-btn.active {
+    background: var(--ink);
+    color: #FFFFFF;
+    box-shadow: 0 2px 8px rgba(15, 15, 16, 0.14);
+  }
+
+  .nav-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .player-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 30px;
+    background: var(--card);
+    border: 1px solid var(--border-strong);
+    border-radius: 999px;
+    padding: 0 11px 0 5px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--ink-2);
+    box-shadow: var(--shadow-sm);
+  }
+  .player-avatar {
+    width: 20px;
+    height: 20px;
+    border-radius: 999px;
+    background: linear-gradient(135deg, #FFE4D1, #FFB380);
+    color: #B43E00;
+    display: grid;
+    place-items: center;
+    font-size: 10px;
+    font-weight: 600;
+    overflow: hidden;
+  }
+  .player-avatar canvas {
+    width: 20px;
+    height: 20px;
+    image-rendering: pixelated;
+  }
+  .nav-right .btn-sm {
+    height: 30px;
+    padding: 0 13px;
+  }
+
+  /* Buttons (Rustify CTA style) */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    font-family: inherit;
+    font-size: 13.5px;
+    font-weight: 500;
+    padding: 9px 18px;
+    border-radius: 12px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all 0.16s ease;
+    white-space: nowrap;
+  }
+  .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+  .btn:active:not(:disabled) { transform: scale(0.97); }
+  .btn-primary {
+    background: linear-gradient(135deg, var(--primary-light) 0%, var(--primary) 100%);
+    color: #FFFFFF;
+    box-shadow: var(--shadow-cta);
+  }
+  .btn-primary:hover:not(:disabled) {
+    transform: translateY(-1px);
+    filter: brightness(1.04);
+  }
+  .btn-primary:active:not(:disabled) { transform: translateY(0) scale(0.97); }
+  .btn-secondary {
+    background: var(--card);
+    color: var(--ink);
+    border-color: var(--border-strong);
+    box-shadow: var(--shadow-sm);
+  }
+  .btn-secondary:hover:not(:disabled) {
+    border-color: var(--primary-soft-border);
+    background: #FFF9F5;
+  }
+  .btn-soft {
+    background: var(--primary-soft);
+    color: var(--primary);
+    border-color: var(--primary-soft-border);
+  }
+  .btn-soft:hover:not(:disabled) { background: rgba(255, 90, 0, 0.11); }
+  .btn-danger {
+    background: var(--danger-soft);
+    color: var(--danger);
+    border-color: rgba(220, 38, 38, 0.2);
+  }
+  .btn-danger:hover:not(:disabled) { background: rgba(220, 38, 38, 0.16); }
+  .btn-sm { padding: 6px 12px; font-size: 12.5px; border-radius: 9px; }
+  .btn-pill { border-radius: 999px; }
+
+  /* Scrollable Main Workspace & Smooth Animated Console Sidebar */
+  .main {
+    flex: 1;
+    overflow-y: auto;
+    overflow-x: hidden;
+    scroll-behavior: smooth;
+    padding: 22px 24px 44px;
+    container-type: inline-size;
+    container-name: main;
+  }
+  .main-inner {
+    max-width: 1080px;
+    margin: 0 auto;
+  }
+  .console-sidebar {
+    width: 0;
+    opacity: 0;
+    flex-shrink: 0;
+    background: #FFFFFF;
+    border-left: 0 solid var(--border);
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    overflow: hidden;
+    transition: width 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease, border-left-width 0.22s ease;
+  }
+  .console-sidebar.open {
+    width: 330px;
+    opacity: 1;
+    border-left-width: 1px;
+  }
+  .console-head {
+    min-width: 330px;
+    height: 54px;
+    padding: 0 118px 0 16px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: rgba(243, 246, 248, 0.92);
+    flex-shrink: 0;
+  }
+  .console-toolbar {
+    min-width: 330px;
+    height: 36px;
+    padding: 0 12px 0 14px;
+    background: #16181F;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-shrink: 0;
+  }
+  .console-tb-btn {
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.05);
+    color: #CBD5E1;
+    font-family: var(--font-sans);
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 3px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+  }
+  .console-tb-btn:hover { background: rgba(255, 255, 255, 0.12); color: #FFFFFF; }
+  .console-body {
+    min-width: 330px;
+    flex: 1;
+    overflow-y: auto;
+    padding: 12px 14px;
+    background: #0F1115;
+    color: #D1D5DB;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    line-height: 1.6;
+  }
+  .log-line { margin-bottom: 6px; word-break: break-word; animation: logIn 0.18s ease; }
+  @keyframes logIn { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
+  .log-ts { color: #6B7280; margin-right: 6px; }
+  .log-src { color: #9CA3AF; margin-right: 6px; }
+  .log-lvl-ok { color: #4ADE80; }
+  .log-lvl-warn { color: #FBBF24; }
+  .log-lvl-error { color: #F87171; }
+  .log-lvl-info { color: #E5E7EB; }
+
+  .console-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #9CA3AF;
+    transition: background 0.2s, box-shadow 0.2s;
+  }
+  .console-dot.active {
+    background: var(--primary);
+    box-shadow: 0 0 8px rgba(255, 90, 0, 0.65);
+  }
+
+  /* 3D Minecraft Skin Preview Stage */
+  .profile-flex {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+  }
+  .skin-stage {
+    width: 116px;
+    height: 154px;
+    border-radius: 14px;
+    background: radial-gradient(circle at 50% 38%, #FFF6EF 0%, #EEF2F6 100%);
+    border: 1px solid var(--border);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    position: relative;
+    overflow: hidden;
+    cursor: grab;
+    perspective: 420px;
+    transition: border-color 0.2s, box-shadow 0.2s;
+  }
+  .skin-stage:hover {
+    border-color: var(--primary-soft-border);
+    box-shadow: inset 0 0 24px rgba(255, 90, 0, 0.06);
+  }
+  .skin-stage:active { cursor: grabbing; }
+  .skin-shadow {
+    position: absolute;
+    bottom: 12px;
+    width: 54px;
+    height: 12px;
+    border-radius: 50%;
+    background: radial-gradient(ellipse at center, rgba(15, 15, 16, 0.20) 0%, transparent 72%);
+    pointer-events: none;
+  }
+  .skin-hint {
+    position: absolute;
+    bottom: 4px;
+    font-family: var(--font-mono);
+    font-size: 9px;
+    color: #94A3B8;
+    opacity: 0;
+    transition: opacity 0.2s;
+    pointer-events: none;
+  }
+  .skin-stage:hover .skin-hint { opacity: 1; }
+
+  .mc-rig {
+    position: relative;
+    width: 0;
+    height: 0;
+    transform-style: preserve-3d;
+    transform: translateY(-4px) rotateX(-8deg) rotateY(-24deg);
+  }
+  .mc-part {
+    position: absolute;
+    transform-style: preserve-3d;
+  }
+  .mc-face {
+    position: absolute;
+    background-size: 100% 100%;
+    image-rendering: pixelated;
+    backface-visibility: visible;
+  }
+  @keyframes armSwingL { 0%, 100% { transform: translate3d(-24px, -20px, 0) rotateX(6deg); } 50% { transform: translate3d(-24px, -20px, 0) rotateX(-6deg); } }
+  @keyframes armSwingR { 0%, 100% { transform: translate3d(24px, -20px, 0) rotateX(-6deg); } 50% { transform: translate3d(24px, -20px, 0) rotateX(6deg); } }
+  .mc-arm-l { transform-origin: 0 -20px 0; animation: armSwingL 2.8s ease-in-out infinite; }
+  .mc-arm-r { transform-origin: 0 -20px 0; animation: armSwingR 2.8s ease-in-out infinite; }
+
+  .view { display: none; }
+  .view.active { display: block; animation: viewIn 0.28s cubic-bezier(0.22, 1, 0.36, 1); }
+  @keyframes viewIn {
+    from { opacity: 0; transform: translateY(10px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  /* Clear Typographic Hierarchy */
+  .eyebrow {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.10em;
+    text-transform: uppercase;
+    color: #8B929C;
+    margin-bottom: 6px;
+  }
+  .eyebrow-accent { color: var(--primary); }
+  .hero-title {
+    font-size: 32px;
+    font-weight: 600;
+    letter-spacing: -0.03em;
+    line-height: 1.18;
+    color: var(--ink);
+  }
+  .tilt-pill {
+    display: inline-block;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    padding: 1px 11px 3px;
+    box-shadow: var(--shadow-sm);
+    color: var(--primary);
+    font-weight: 600;
+    margin: 0 2px;
+  }
+  .section-head {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 20px;
+    flex-wrap: wrap;
+  }
+  .section-title {
+    font-size: 20px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+  }
+  .section-sub {
+    color: #64748B;
+    font-size: 13px;
+    line-height: 1.55;
+    margin-top: 4px;
+  }
+  .card-title {
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: #18181B;
+  }
+
+  /* Cards & Grids */
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 22px;
+    box-shadow: var(--shadow-sm);
+    transition: border-color 0.16s ease, box-shadow 0.16s ease;
+  }
+  .card-hover:hover {
+    border-color: var(--primary-soft-border);
+    box-shadow: var(--shadow-md);
+  }
+  .card-warm {
+    background: linear-gradient(180deg, rgba(255, 90, 0, 0.045) 0%, #FFFFFF 55%);
+    border-color: var(--primary-soft-border);
+  }
+  .hero-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 340px;
+    gap: 22px;
+    align-items: center;
+  }
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+  @container main (max-width: 820px) {
+    .hero-grid { grid-template-columns: 1fr; gap: 18px; }
+    .hero-title { font-size: 27px; }
+  }
+  @container main (max-width: 700px) {
+    .grid-2, .grid-3 { grid-template-columns: 1fr; }
+  }
+
+  /* Status Badges */
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 4px 10px;
+    border-radius: 999px;
+  }
+  .badge-success { background: var(--success-soft); color: var(--success); }
+  .badge-warn { background: var(--primary-soft); color: var(--primary); }
+  .badge-muted { background: #F1F5F9; color: var(--ink-muted); }
+  .badge-danger { background: var(--danger-soft); color: var(--danger); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+
+  /* Forms & Inputs */
+  .field { display: flex; flex-direction: column; gap: 6px; }
+  .label { font-size: 12.5px; font-weight: 500; color: var(--ink-2); }
+  .input, .select {
+    font-family: inherit;
+    font-size: 13.5px;
+    padding: 9px 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong);
+    background: var(--muted);
+    color: var(--ink);
+    outline: none;
+    transition: border-color 0.15s, background 0.15s;
+  }
+  .input:focus, .select:focus {
+    border-color: var(--primary);
+    background: #FFFFFF;
+  }
+  .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .between { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .stack { display: flex; flex-direction: column; gap: 14px; }
+
+  /* Segmented Sub-tabs */
+  .seg {
+    display: inline-flex;
+    background: #FFFFFF;
+    border: 1px solid var(--border);
+    padding: 4px;
+    border-radius: 12px;
+    box-shadow: var(--shadow-sm);
+    gap: 4px;
+  }
+  .seg-btn {
+    border: none;
+    background: transparent;
+    color: var(--ink-muted);
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    padding: 7px 14px;
+    border-radius: 9px;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .seg-btn.active {
+    background: var(--primary-soft);
+    color: var(--primary);
+  }
+
+  /* Progress Bar */
+  .progress-wrap {
+    margin-top: 12px;
+    display: none;
+  }
+  .progress-wrap.visible { display: block; }
+  .progress-track {
+    width: 100%;
+    height: 8px;
+    border-radius: 999px;
+    background: #EAECEF;
+    overflow: hidden;
+  }
+  .progress-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--primary-light), var(--primary));
+    transition: width 0.2s ease;
+  }
+  .progress-text {
+    font-size: 12.5px;
+    color: var(--ink-muted);
+    margin-top: 6px;
+    font-family: var(--font-mono);
+  }
+
+  /* List Rows (Modrinth-clean) */
+  .list-stack { display: flex; flex-direction: column; gap: 10px; }
+  .list-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 14px 16px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    transition: border-color 0.15s, background 0.15s;
+  }
+  .list-item:hover {
+    border-color: var(--primary-soft-border);
+    background: #FFFCFA;
+  }
+  .item-icon {
+    width: 40px;
+    height: 40px;
+    border-radius: 11px;
+    background: var(--primary-soft);
+    color: var(--primary);
+    display: grid;
+    place-items: center;
+    font-weight: 600;
+    font-size: 14px;
+    flex-shrink: 0;
+  }
+  .item-meta { min-width: 0; flex: 1; }
+  .item-title { font-weight: 600; font-size: 14px; color: var(--ink); }
+  .item-sub { font-size: 12.5px; color: var(--ink-muted); margin-top: 2px; font-family: var(--font-mono); }
+
+  /* Switch Toggle */
+  .switch {
+    position: relative;
+    width: 40px;
+    height: 22px;
+    border-radius: 999px;
+    background: #D1D5DB;
+    border: none;
+    cursor: pointer;
+    transition: background 0.16s;
+    flex-shrink: 0;
+  }
+  .switch.on { background: var(--primary); }
+  .switch::after {
+    content: "";
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: #fff;
+    transition: transform 0.16s;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.18);
+  }
+  .switch.on::after { transform: translateX(18px); }
+
+  /* Console / Logs Box */
+  .console-box {
+    background: #111216;
+    color: #E5E7EB;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.5;
+    padding: 12px 14px;
+    border-radius: 12px;
+    max-height: 190px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  /* Empty State */
+  .empty {
+    text-align: center;
+    padding: 36px 20px;
+    border: 1px dashed var(--border-strong);
+    border-radius: 14px;
+    color: var(--ink-muted);
+    font-size: 13.5px;
+    background: rgba(255,255,255,0.5);
+  }
+
+  /* Modal with Smooth Scale-In */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 15, 16, 0.34);
+    backdrop-filter: blur(5px);
+    display: grid;
+    place-items: center;
+    z-index: 60;
+    padding: 20px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s ease;
+  }
+  .modal-backdrop.open { opacity: 1; pointer-events: auto; }
+  .modal {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    padding: 24px;
+    width: 100%;
+    max-width: 460px;
+    box-shadow: 0 20px 50px rgba(15, 15, 16, 0.18);
+    transform: translateY(10px) scale(0.97);
+    transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .modal-backdrop.open .modal { transform: translateY(0) scale(1); }
+  .modal-title { font-size: 17px; font-weight: 600; margin-bottom: 14px; }
+
+  /* Toast */
+  .toast {
+    position: fixed;
+    bottom: 22px;
+    right: 22px;
+    max-width: 420px;
+    background: var(--ink);
+    color: #FFFFFF;
+    padding: 11px 16px;
+    border-radius: 12px;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.45;
+    box-shadow: 0 10px 30px rgba(15, 15, 16, 0.22);
+    z-index: 80;
+    opacity: 0;
+    transform: translateY(10px);
+    pointer-events: none;
+    transition: all 0.2s ease;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+  .toast.err { background: var(--danger); }
+
+  .mono { font-family: var(--font-mono); }
+  .mt-12 { margin-top: 12px; }
+  .mt-18 { margin-top: 18px; }
+</style>
+</head>
+<body>
+
+<div class="win-controls-fixed">
+  <button class="win-btn" onclick="api('win_min')" title="Minimize">
+    <svg width="12" height="12" viewBox="0 0 12 12"><line x1="2" y1="6" x2="10" y2="6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+  </button>
+  <button class="win-btn" onclick="api('win_max')" title="Maximize / Restore">
+    <svg width="11" height="11" viewBox="0 0 12 12"><rect x="2" y="2" width="8" height="8" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.35"/></svg>
+  </button>
+  <button class="win-btn close" onclick="api('win_close')" title="Close">
+    <svg width="11" height="11" viewBox="0 0 12 12"><path d="M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+  </button>
+</div>
+
+<div class="app-shell" id="appShell">
+  <div class="workspace-col">
+    <header class="navbar drag-region" id="titlebar">
+      <div class="navbar-inner">
+        <div class="brand">
+          <div class="brand-mark">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
+              <polyline points="3.27 6.96 12 12.01 20.73 6.96"/>
+              <line x1="12" y1="22.08" x2="12" y2="12"/>
+            </svg>
+          </div>
+          <span>RustCraft</span>
+          <span class="brand-badge">26.4</span>
+        </div>
+
+        <nav class="nav-links">
+          <button class="nav-btn active" data-view="play">Play</button>
+          <button class="nav-btn" data-view="content">Content</button>
+          <button class="nav-btn" data-view="servers">Servers</button>
+          <button class="nav-btn" data-view="settings" id="navSettingsBtn">Settings</button>
+        </nav>
+
+        <div class="nav-right">
+          <button class="btn btn-secondary btn-sm btn-pill" id="btnToggleConsole" onclick="toggleConsoleSidebar()">
+            <span class="console-dot" id="consoleDot"></span>Console
+          </button>
+          <div class="player-pill" title="Offline Player Name">
+            <div class="player-avatar" id="navAvatar"><canvas id="navHeadCanvas" width="8" height="8"></canvas></div>
+            <span id="navPlayerName">RustPlayer</span>
+          </div>
+          <button class="btn btn-primary btn-sm btn-pill" id="navLaunchBtn">Play Now</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="main">
+      <div class="main-inner">
+  <!-- ==================== PLAY VIEW ==================== -->
+  <section id="view-play" class="view active">
+    <div class="card card-warm">
+      <div class="hero-grid">
+        <div>
+          <div class="eyebrow eyebrow-accent">[ OFFLINE HORIZON ENGINE ]</div>
+          <h1 class="hero-title">A rewrite of <span class="tilt-pill">Minecraft in Rust</span></h1>
+          <p class="section-sub" style="margin-top: 10px; max-width: 520px;">
+            Powered by Horizon Engine 26.4. Offline-first profile, clean directory scaffolding, built-in mod &amp; world management, and instant LAN or Playit.gg hosting.
+          </p>
+          <div class="row mt-18">
+            <button class="btn btn-primary btn-pill" id="heroPlayBtn" style="padding: 10px 22px; font-size: 14px;">
+              Launch Horizon 26.4
+            </button>
+            <button class="btn btn-secondary btn-pill" onclick="openNewWorldModal()">
+              + New World
+            </button>
+            <button class="btn btn-secondary btn-pill" onclick="switchView('servers')">
+              Host / Join Server
+            </button>
+          </div>
+        </div>
+
+        <div class="card" style="width: 100%; padding: 16px;">
+          <div class="eyebrow">[ OFFLINE PROFILE &amp; 3D SKIN ]</div>
+          <div class="profile-flex mt-12">
+            <div class="skin-stage" id="skinStage" title="Drag to rotate 3D skin">
+              <div class="mc-rig" id="mcRig"></div>
+              <div class="skin-shadow"></div>
+              <div class="skin-hint">DRAG TO ROTATE</div>
+            </div>
+            <div class="stack" style="flex: 1; min-width: 0; gap: 10px;">
+              <div class="field">
+                <label class="label">Player Username</label>
+                <input class="input" id="cfgPlayerName" placeholder="RustPlayer" />
+              </div>
+              <div class="row" style="gap: 6px;">
+                <button class="btn btn-soft btn-sm" id="btnPickSkin" onclick="pickSkin()">Upload Skin</button>
+                <button class="btn btn-secondary btn-sm" id="btnResetSkin" onclick="resetSkin()">Reset</button>
+              </div>
+              <div class="between" style="margin-top: 2px;">
+                <span class="label">Fullscreen</span>
+                <button class="switch" id="cfgFullscreen" type="button"></button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid-2 mt-18">
+      <!-- Engine & Resources Card -->
+      <div class="card">
+        <div class="between">
+          <div>
+            <div class="eyebrow">[ ENGINE &amp; RESOURCES ]</div>
+            <h2 style="font-size: 16.5px; font-weight: 600;">Horizon Engine 26.4</h2>
+          </div>
+          <span class="badge badge-muted" id="engineBadge"><span class="dot"></span>Checking...</span>
+        </div>
+        <p class="section-sub" id="engineStatusText" style="margin-top: 8px;">Checking local Horizon binaries and prepared resources...</p>
+
+        <div class="between mt-12" style="background: var(--muted); border: 1px solid var(--border); border-radius: 10px; padding: 9px 12px; gap: 10px; flex-wrap: wrap;">
+          <div style="min-width: 0;">
+            <div class="row" style="gap: 6px;">
+              <span style="font-size: 12.5px; font-weight: 600;">Minecraft 26.4</span>
+              <span class="badge badge-muted" id="pistonBadge" style="padding: 2px 7px; font-size: 10.5px;">Piston API</span>
+            </div>
+            <div class="item-sub" id="pistonMetaText" style="font-size: 11px;">Only 26.4 supported by Horizon Engine</div>
+          </div>
+          <div class="row" style="gap: 8px;">
+            <label class="row" style="gap: 5px; font-size: 11.5px; color: var(--ink-muted); cursor: pointer;">
+              <input type="checkbox" id="chkPistonSounds" style="accent-color: var(--primary);" />
+              Sounds
+            </label>
+            <button class="btn btn-soft btn-sm" id="btnPistonDownload">Download 26.4</button>
+          </div>
+        </div>
+
+        <div class="row mt-12">
+          <button class="btn btn-secondary btn-sm" id="btnDownloadEngine">Download Engine</button>
+          <button class="btn btn-primary btn-sm" id="btnPrepareResources">Prepare Resources</button>
+          <button class="btn btn-secondary btn-sm" onclick="openFolder('engine')">Folder</button>
+        </div>
+
+        <div class="progress-wrap" id="engineProgressWrap">
+          <div class="progress-track"><div class="progress-fill" id="engineProgressFill"></div></div>
+          <div class="progress-text" id="engineProgressText">Working...</div>
+        </div>
+      </div>
+
+      <!-- Quick Worlds Card -->
+      <div class="card">
+        <div class="between">
+          <div>
+            <div class="eyebrow">[ QUICK LAUNCH ]</div>
+            <h2 style="font-size: 16.5px; font-weight: 600;">Recent Worlds</h2>
+          </div>
+          <button class="btn btn-secondary btn-sm" onclick="switchView('content')">Manage All</button>
+        </div>
+        <div id="quickWorldsList" class="list-stack mt-12"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== CONTENT VIEW ==================== -->
+  <section id="view-content" class="view">
+    <div class="section-head">
+      <div>
+        <div class="eyebrow">[ CONTENT MANAGER ]</div>
+        <h2 class="section-title">Worlds, Resource Packs &amp; Mods</h2>
+        <p class="section-sub">Cleanly organized inside your scaffolded <span class="mono">game/</span> directory.</p>
+      </div>
+      <div class="row">
+        <div class="seg">
+          <button class="seg-btn active" data-content-tab="worlds">Worlds</button>
+          <button class="seg-btn" data-content-tab="resourcepacks">Resource Packs</button>
+          <button class="seg-btn" data-content-tab="mods">Mods</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="between" style="margin-bottom: 14px; flex-wrap: wrap;">
+      <input class="input" id="contentSearch" placeholder="Filter items..." style="min-width: 240px;" />
+      <div class="row">
+        <button class="btn btn-primary btn-sm" id="btnContentPrimary">+ New World</button>
+        <button class="btn btn-secondary btn-sm" id="btnContentFolder">Open Folder</button>
+        <button class="btn btn-secondary btn-sm" onclick="refreshContent()">Refresh</button>
+      </div>
+    </div>
+
+    <div id="contentList" class="list-stack"></div>
+  </section>
+
+  <!-- ==================== SERVERS VIEW ==================== -->
+  <section id="view-servers" class="view">
+    <div class="section-head">
+      <div>
+        <div class="eyebrow">[ MULTIPLAYER &amp; HOSTING ]</div>
+        <h2 class="section-title">Servers</h2>
+        <p class="section-sub">Modrinth-style server browser plus built-in LAN &amp; Playit.gg hosting.</p>
+      </div>
+      <div class="seg">
+        <button class="seg-btn active" data-server-tab="browser">Server Browser</button>
+        <button class="seg-btn" data-server-tab="host">Host a Server (PC / LAN / Playit.gg)</button>
+      </div>
+    </div>
+
+    <!-- Sub-view: Server Browser -->
+    <div id="server-sub-browser">
+      <div class="between" style="margin-bottom: 14px;">
+        <span class="badge badge-muted" id="serverCountBadge">0 Saved Servers</span>
+        <div class="row">
+          <button class="btn btn-secondary btn-sm" id="btnPingAll">Ping All</button>
+          <button class="btn btn-primary btn-sm" onclick="openAddServerModal()">+ Add Server</button>
+        </div>
+      </div>
+      <div id="savedServersList" class="list-stack"></div>
+    </div>
+
+    <!-- Sub-view: Host a Server -->
+    <div id="server-sub-host" style="display: none;">
+      <div class="grid-2" style="margin-bottom: 18px;">
+        <!-- LAN Card -->
+        <div class="card">
+          <div class="between">
+            <div>
+              <div class="eyebrow">[ OWN PC / LAN ]</div>
+              <h3 style="font-size: 16px; font-weight: 800;">Local Network Access</h3>
+            </div>
+            <span class="badge badge-muted" id="lanFirewallBadge"><span class="dot"></span>Firewall</span>
+          </div>
+          <p class="section-sub" style="margin-top: 6px;">Players on the same Wi-Fi/LAN can join directly using your local IP:</p>
+          <div class="between mt-12" style="background: var(--muted); border: 1px solid var(--border); padding: 10px 12px; border-radius: 10px;">
+            <span class="mono" style="font-weight: 700; font-size: 14px;" id="lanIpDisplay">127.0.0.1:25565</span>
+            <button class="btn btn-secondary btn-sm" onclick="copyText(document.getElementById('lanIpDisplay').textContent)">Copy</button>
+          </div>
+          <div class="row mt-12">
+            <button class="btn btn-soft btn-sm" id="btnHostAllowFw">Allow Windows Firewall</button>
+          </div>
+        </div>
+
+        <!-- Playit.gg Tunnel Card -->
+        <div class="card card-warm">
+          <div class="between">
+            <div>
+              <div class="eyebrow">[ PLAYIT.GG TUNNEL ]</div>
+              <h3 style="font-size: 16px; font-weight: 800;">Public Hosting (No Port Forwarding)</h3>
+            </div>
+            <span class="badge badge-muted" id="playitBadge"><span class="dot"></span>Offline</span>
+          </div>
+          <p class="section-sub" style="margin-top: 6px;">Expose your local Horizon server safely to friends anywhere via Playit.gg.</p>
+          <div id="playitAddressBox" style="display: none; margin-top: 10px; background: #fff; border: 1px solid var(--primary-soft-border); padding: 9px 12px; border-radius: 10px;" class="between">
+            <span class="mono" style="font-weight: 700; font-size: 13px; color: var(--primary);" id="playitAddressText"></span>
+            <button class="btn btn-soft btn-sm" onclick="copyText(document.getElementById('playitAddressText').textContent)">Copy</button>
+          </div>
+          <div id="playitClaimBox" style="display: none; margin-top: 10px;">
+            <button class="btn btn-primary btn-sm" id="btnOpenPlayitClaim">Open Playit.gg Claim Link ↗</button>
+          </div>
+          <div class="row mt-12">
+            <button class="btn btn-soft btn-sm" id="btnPlayitInstall">Install Playit.gg</button>
+            <button class="btn btn-primary btn-sm" id="btnPlayitStart">Start Tunnel</button>
+            <button class="btn btn-danger btn-sm" id="btnPlayitStop" style="display: none;">Stop Tunnel</button>
+            <button class="btn btn-secondary btn-sm" onclick="togglePlayitLogs()">Logs</button>
+          </div>
+          <div class="progress-wrap" id="playitProgressWrap">
+            <div class="progress-track"><div class="progress-fill" id="playitProgressFill"></div></div>
+            <div class="progress-text" id="playitProgressText">Downloading Playit.gg...</div>
+          </div>
+          <div class="console-box mt-12" id="playitLogsBox" style="display: none;"></div>
+        </div>
+      </div>
+
+      <!-- Managed Horizon Servers -->
+      <div class="between" style="margin-bottom: 14px;">
+        <div>
+          <div class="eyebrow">[ MANAGED HORIZON SERVERS ]</div>
+          <h3 style="font-size: 17px; font-weight: 800;">Your Rust Servers</h3>
+        </div>
+        <div class="row">
+          <button class="btn btn-secondary btn-sm" onclick="refreshHostedServers()">Refresh</button>
+          <button class="btn btn-primary btn-sm" onclick="openCreateHostedModal()">+ Create Server</button>
+        </div>
+      </div>
+      <div id="hostedServersList" class="list-stack"></div>
+    </div>
+  </section>
+
+  <!-- ==================== SETTINGS VIEW ==================== -->
+  <section id="view-settings" class="view">
+    <div class="section-head">
+      <div>
+        <div class="eyebrow">[ SYSTEM &amp; SCAFFOLDING ]</div>
+        <h2 class="section-title">Settings</h2>
+        <p class="section-sub">Clean directory layout, resource preparation paths, firewall rules, and uninstaller.</p>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <!-- Prepare & Graphics -->
+      <div class="card">
+        <div class="eyebrow">[ HORIZON PREPARE &amp; VIDEO ]</div>
+        <h3 style="font-size: 16px; font-weight: 800; margin-bottom: 14px;">Paths &amp; Display</h3>
+        <div class="stack">
+          <div class="field">
+            <label class="label">Minecraft Directory (.minecraft or Prism)</label>
+            <div class="row">
+              <input class="input" id="cfgMcDir" style="flex: 1;" placeholder="Auto-detected %APPDATA%\.minecraft" />
+              <button class="btn btn-secondary btn-sm" onclick="browseFolder('cfgMcDir', 'Select Minecraft Directory')">Browse</button>
+            </div>
+          </div>
+          <div class="field">
+            <label class="label">Java 25 Home (Optional)</label>
+            <div class="row">
+              <input class="input" id="cfgJavaHome" style="flex: 1;" placeholder="Auto-detected from PATH / Launcher" />
+              <button class="btn btn-secondary btn-sm" onclick="browseFolder('cfgJavaHome', 'Select Java 25 Directory')">Browse</button>
+            </div>
+          </div>
+          <div class="field">
+            <label class="label">Server JAR Path (Optional)</label>
+            <div class="row">
+              <input class="input" id="cfgServerJar" style="flex: 1;" placeholder="Optional 26.4 server.jar" />
+              <button class="btn btn-secondary btn-sm" onclick="browseFile('cfgServerJar', 'Select server.jar')">Browse</button>
+            </div>
+          </div>
+          <div class="grid-2" style="gap: 10px;">
+            <div class="field">
+              <label class="label">Window Width</label>
+              <input class="input" id="cfgWidth" type="number" value="1280" />
+            </div>
+            <div class="field">
+              <label class="label">Window Height</label>
+              <input class="input" id="cfgHeight" type="number" value="720" />
+            </div>
+          </div>
+          <div class="row">
+            <button class="btn btn-primary btn-sm" onclick="saveSettings()">Save Settings</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Firewall & Maintenance -->
+      <div class="card">
+        <div class="eyebrow">[ WINDOWS FIREWALL &amp; UNINSTALL ]</div>
+        <h3 style="font-size: 16px; font-weight: 800; margin-bottom: 10px;">System Integration</h3>
+        <p class="section-sub">Allow Horizon Client, Horizon Server (25565), and Playit.gg through Windows Defender Firewall for seamless LAN &amp; online play.</p>
+        <div class="row mt-12">
+          <span class="badge badge-muted" id="settingsFwBadge"><span class="dot"></span>Checking...</span>
+        </div>
+        <div class="row mt-18">
+          <button class="btn btn-soft btn-sm" id="btnSettingsAllowFw">Allow Firewall Rules</button>
+          <button class="btn btn-secondary btn-sm" id="btnSettingsRemoveFw">Remove Firewall Rules</button>
+        </div>
+
+        <hr style="border: none; border-top: 1px solid var(--border); margin: 20px 0;" />
+
+        <div class="eyebrow">[ CLEAN INSTALL / UNINSTALL ]</div>
+        <p class="section-sub">Launch the custom RustCraft Maintenance &amp; Clean Uninstaller to remove every file, shortcut, registry entry, and firewall rule with zero traces.</p>
+        <div class="row mt-12">
+          <button class="btn btn-danger btn-sm" id="btnLaunchUninstaller">Open Clean Uninstaller</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- App Updates Card -->
+    <div class="card card-warm mt-18">
+      <div class="between" style="flex-wrap: wrap; gap: 12px;">
+        <div>
+          <div class="eyebrow eyebrow-accent">[ APP UPDATES • GITHUB &amp; AZURE ]</div>
+          <h3 style="font-size: 16px; font-weight: 600;">RustCraft Updater</h3>
+          <p class="section-sub" id="updateSubText">Checks GitHub Releases (Kebinnnnn1/Horizon-Offline) and Azure Blob Storage.</p>
+        </div>
+        <span class="badge badge-muted" id="updateBadge"><span class="dot"></span>Checking...</span>
+      </div>
+      <div class="between mt-12" style="background: rgba(255,255,255,0.85); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; gap: 12px; flex-wrap: wrap;">
+        <div style="min-width: 0; flex: 1;">
+          <div class="mono" style="font-size: 12px; font-weight: 600;" id="updateVersionLine">Installed: v0.1.0</div>
+          <div class="item-sub" id="updateNotesText" style="white-space: pre-wrap; margin-top: 4px;">Click "Check for Updates" to query latest release.</div>
+        </div>
+        <div class="row">
+          <button class="btn btn-secondary btn-sm" id="btnCheckUpdate" onclick="checkAppUpdate(false)">Check for Updates</button>
+          <button class="btn btn-primary btn-sm" id="btnApplyUpdate" style="display: none;" onclick="applyAppUpdate()">Download &amp; Restart</button>
+          <button class="btn btn-secondary btn-sm" id="btnOpenReleases" onclick="openReleasesPage()">GitHub ↗</button>
+        </div>
+      </div>
+      <div class="progress-wrap" id="updateProgressWrap">
+        <div class="progress-track"><div class="progress-fill" id="updateProgressFill"></div></div>
+        <div class="progress-text" id="updateProgressText">Downloading update...</div>
+      </div>
+    </div>
+
+    <!-- Directory Scaffolding Table -->
+    <div class="card mt-18">
+      <div class="between" style="margin-bottom: 14px;">
+        <div>
+          <div class="eyebrow">[ DIRECTORY SCAFFOLDING ]</div>
+          <h3 style="font-size: 16px; font-weight: 600;">Managed RustCraft Folders</h3>
+        </div>
+        <button class="btn btn-secondary btn-sm" onclick="refreshScaffold()">Refresh</button>
+      </div>
+      <div id="scaffoldList" class="list-stack"></div>
+    </div>
+  </section>
+      </div>
+    </main>
+  </div>
+
+  <aside class="console-sidebar" id="consoleSidebar">
+    <div class="console-head drag-region" id="consoleDragBar">
+      <div style="font-size: 13.5px; font-weight: 600; white-space: nowrap;">Console Log</div>
+    </div>
+    <div class="console-toolbar">
+      <span class="eyebrow" style="margin: 0; color: #94A3B8; font-size: 10px;">[ LIVE OUTPUT ]</span>
+      <div class="row" style="gap: 6px;">
+        <button class="console-tb-btn" onclick="copyConsoleLogs()">Copy</button>
+        <button class="console-tb-btn" onclick="clearConsoleLogs()">Clear</button>
+      </div>
+    </div>
+    <div class="console-body" id="consoleLogBody"></div>
+  </aside>
+</div>
+
+<!-- ==================== MODALS ==================== -->
+<div class="modal-backdrop" id="modalNewWorld">
+  <div class="modal">
+    <div class="eyebrow">[ NEW WORLD ]</div>
+    <div class="modal-title">Create &amp; Launch World</div>
+    <div class="stack">
+      <div class="field">
+        <label class="label">World Name</label>
+        <input class="input" id="nwName" placeholder="My Rust World" />
+      </div>
+      <div class="field">
+        <label class="label">Seed (Optional)</label>
+        <input class="input" id="nwSeed" placeholder="Leave blank for random" />
+      </div>
+      <div class="field">
+        <label class="label">Game Mode</label>
+        <select class="select" id="nwMode">
+          <option value="survival">Survival</option>
+          <option value="creative">Creative</option>
+        </select>
+      </div>
+      <div class="between mt-12">
+        <button class="btn btn-secondary" onclick="closeModals()">Cancel</button>
+        <button class="btn btn-primary" onclick="submitNewWorld()">Create &amp; Play</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="modalAddServer">
+  <div class="modal">
+    <div class="eyebrow">[ ADD SERVER ]</div>
+    <div class="modal-title">Save Multiplayer Server</div>
+    <div class="stack">
+      <div class="field">
+        <label class="label">Server Name</label>
+        <input class="input" id="asName" placeholder="Friends Survival" />
+      </div>
+      <div class="grid-2" style="gap: 10px;">
+        <div class="field">
+          <label class="label">Host / IP / Playit Address</label>
+          <input class="input" id="asAddress" placeholder="example.gl.joinmc.link" />
+        </div>
+        <div class="field">
+          <label class="label">Port</label>
+          <input class="input" id="asPort" type="number" value="25565" />
+        </div>
+      </div>
+      <div class="field">
+        <label class="label">Tag</label>
+        <select class="select" id="asTag">
+          <option value="Playit.gg">Playit.gg</option>
+          <option value="LAN">LAN</option>
+          <option value="Public">Public</option>
+        </select>
+      </div>
+      <div class="field">
+        <label class="label">Description (Optional)</label>
+        <input class="input" id="asDesc" placeholder="Horizon 26.4 Rust SMP" />
+      </div>
+      <div class="between mt-12">
+        <button class="btn btn-secondary" onclick="closeModals()">Cancel</button>
+        <button class="btn btn-primary" onclick="submitAddServer()">Save Server</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="modalCreateHosted">
+  <div class="modal">
+    <div class="eyebrow">[ NEW HORIZON SERVER ]</div>
+    <div class="modal-title">Create Hosted Rust Server</div>
+    <div class="stack">
+      <div class="field">
+        <label class="label">Server ID / Folder Name</label>
+        <input class="input" id="chId" placeholder="survival-smp" />
+      </div>
+      <div class="grid-2" style="gap: 10px;">
+        <div class="field">
+          <label class="label">World Name</label>
+          <input class="input" id="chWorld" value="world" />
+        </div>
+        <div class="field">
+          <label class="label">Port</label>
+          <input class="input" id="chPort" type="number" value="25565" />
+        </div>
+      </div>
+      <div class="grid-2" style="gap: 10px;">
+        <div class="field">
+          <label class="label">Seed (Optional)</label>
+          <input class="input" id="chSeed" placeholder="Random" />
+        </div>
+        <div class="field">
+          <label class="label">Operator (OP) Name</label>
+          <input class="input" id="chOp" placeholder="RustPlayer" />
+        </div>
+      </div>
+      <div class="between">
+        <span class="label">Offline Mode (No Microsoft Auth)</span>
+        <button class="switch on" id="chOffline" type="button" onclick="this.classList.toggle('on')"></button>
+      </div>
+      <div class="between">
+        <span class="label">Enable Whitelist</span>
+        <button class="switch" id="chWhitelist" type="button" onclick="this.classList.toggle('on')"></button>
+      </div>
+      <div class="between mt-12">
+        <button class="btn btn-secondary" onclick="closeModals()">Cancel</button>
+        <button class="btn btn-primary" onclick="submitCreateHosted()">Create Server</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+  // ---- Async HTTP Custom Protocol Bridge ----
+  async function api(cmd, payload = {}) {
+    const res = await fetch("/api/" + cmd, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    if (!json.ok) throw new Error(json.error || "Operation failed");
+    return json.data;
+  }
+
+  let taskPollTimer = null;
+  function startTaskPoll(taskKind) {
+    stopTaskPoll();
+    const wrapId = taskKind === "playit" ? "playitProgressWrap" : "engineProgressWrap";
+    const fillId = taskKind === "playit" ? "playitProgressFill" : "engineProgressFill";
+    const textId = taskKind === "playit" ? "playitProgressText" : "engineProgressText";
+    document.getElementById(wrapId).classList.add("visible");
+    taskPollTimer = setInterval(async () => {
+      try {
+        const p = await api("progress");
+        if (p && p.message) {
+          if (p.fraction >= 0) {
+            document.getElementById(fillId).style.width = Math.round(Math.min(1, p.fraction) * 100) + "%";
+          }
+          document.getElementById(textId).textContent = p.message;
+        }
+      } catch {}
+    }, 250);
+  }
+  function stopTaskPoll() {
+    if (taskPollTimer) {
+      clearInterval(taskPollTimer);
+      taskPollTimer = null;
+    }
+  }
+
+  // ---- App State ----
+  let state = {
+    config: {},
+    engine: {},
+    worlds: [],
+    resourcepacks: [],
+    mods: [],
+    saved_servers: [],
+    hosted_servers: [],
+    pings: {},
+    playit: {},
+    lan_ip: "127.0.0.1",
+    firewall_active: false,
+    contentTab: "worlds",
+    serverTab: "browser",
+  };
+
+  function toast(msg, isErr = false) {
+    const el = document.getElementById("toast");
+    const clean = String(msg ?? "");
+    el.textContent = clean.length > 160 ? clean.slice(0, 157) + "..." : clean;
+    el.className = "toast show" + (isErr ? " err" : "");
+    clearTimeout(window.__toastTimer);
+    window.__toastTimer = setTimeout(() => el.classList.remove("show"), 3500);
+  }
+
+  function fmtBytes(b) {
+    if (!b) return "0 B";
+    const u = ["B", "KB", "MB", "GB"];
+    let i = 0, v = b;
+    while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+    return v.toFixed(i === 0 ? 0 : 1) + " " + u[i];
+  }
+
+  function copyText(txt, label) {
+    navigator.clipboard?.writeText(txt)
+      .then(() => toast(label || ("Copied: " + (txt.length > 48 ? txt.slice(0, 45) + "..." : txt))))
+      .catch(() => toast("Copied to clipboard"));
+  }
+
+  function esc(s) {
+    return String(s ?? "").replace(/[&<>"']/g, m => ({ "&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;" }[m]));
+  }
+
+  // ---- Navigation ----
+  function switchView(name) {
+    document.querySelectorAll(".nav-btn").forEach(b => b.classList.toggle("active", b.dataset.view === name));
+    document.querySelectorAll(".view").forEach(v => v.classList.toggle("active", v.id === "view-" + name));
+    if (name === "content") refreshContent();
+    if (name === "servers") { refreshHostedServers(); }
+    if (name === "settings") refreshScaffold();
+  }
+
+  document.querySelectorAll(".nav-btn").forEach(btn => {
+    btn.addEventListener("click", () => switchView(btn.dataset.view));
+  });
+
+  document.querySelectorAll("[data-content-tab]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      state.contentTab = btn.dataset.contentTab;
+      document.querySelectorAll("[data-content-tab]").forEach(b => b.classList.toggle("active", b === btn));
+      renderContent();
+    });
+  });
+
+  document.querySelectorAll("[data-server-tab]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      state.serverTab = btn.dataset.serverTab;
+      document.querySelectorAll("[data-server-tab]").forEach(b => b.classList.toggle("active", b === btn));
+      document.getElementById("server-sub-browser").style.display = state.serverTab === "browser" ? "block" : "none";
+      document.getElementById("server-sub-host").style.display = state.serverTab === "host" ? "block" : "none";
+      if (state.serverTab === "host") refreshHostedServers();
+    });
+  });
+
+  document.getElementById("contentSearch").addEventListener("input", renderContent);
+
+  // ---- Load Overview ----
+  async function loadOverview() {
+    try {
+      const data = await api("get_overview");
+      state.config = data.config;
+      state.engine = data.engine;
+      state.worlds = data.worlds || [];
+      state.saved_servers = data.saved_servers || [];
+      state.hosted_servers = data.hosted_servers || [];
+      state.playit = data.playit || {};
+      state.lan_ip = data.lan_ip || "127.0.0.1";
+      state.firewall_active = !!data.firewall_active;
+      state.skin_data_url = data.skin_data_url || null;
+
+      syncConfigUI();
+      renderSkinPreview(state.skin_data_url);
+      renderEngine();
+      renderQuickWorlds();
+      renderSavedServers();
+      renderHostedServers();
+      renderPlayit();
+      renderFirewallBadges();
+      refreshConsoleLogs();
+      loadPistonInfo();
+      checkAppUpdate(true);
+    } catch (e) {
+      toast(e.message, true);
+    }
+  }
+
+  let latestUpdateInfo = null;
+  async function checkAppUpdate(silent = false) {
+    const btn = document.getElementById("btnCheckUpdate");
+    if (btn) btn.disabled = true;
+    try {
+      const info = await api("check_update");
+      latestUpdateInfo = info;
+      const badge = document.getElementById("updateBadge");
+      const verLine = document.getElementById("updateVersionLine");
+      const notesEl = document.getElementById("updateNotesText");
+      const applyBtn = document.getElementById("btnApplyUpdate");
+      const settingsBtn = document.getElementById("navSettingsBtn");
+
+      verLine.textContent = `Installed: v${info.current_version}  •  Latest: v${info.latest_version}  (${info.source})`;
+      notesEl.textContent = info.release_notes || "Up to date.";
+
+      if (info.update_available && info.launcher_download_url) {
+        badge.className = "badge badge-warn";
+        badge.innerHTML = '<span class="dot"></span>Update Available';
+        applyBtn.style.display = "inline-flex";
+        settingsBtn.innerHTML = 'Settings <span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:#FF5A00;margin-left:4px;vertical-align:middle;"></span>';
+        if (!silent) toast(`Update v${info.latest_version} available!`);
+      } else {
+        badge.className = "badge badge-success";
+        badge.innerHTML = '<span class="dot"></span>Up to Date';
+        applyBtn.style.display = "none";
+        settingsBtn.textContent = "Settings";
+        if (!silent) toast("You are on the latest version (v" + info.current_version + ")");
+      }
+      refreshConsoleLogs();
+    } catch (e) {
+      if (!silent) toast(e.message, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function applyAppUpdate() {
+    if (!latestUpdateInfo || !latestUpdateInfo.launcher_download_url) return;
+    const btn = document.getElementById("btnApplyUpdate");
+    btn.disabled = true;
+    const wrap = document.getElementById("updateProgressWrap");
+    const fill = document.getElementById("updateProgressFill");
+    const txt = document.getElementById("updateProgressText");
+    wrap.classList.add("visible");
+    const timer = setInterval(async () => {
+      try {
+        const p = await api("progress");
+        if (p && p.task === "update") {
+          fill.style.width = Math.round(Math.min(1, p.fraction || 0) * 100) + "%";
+          txt.textContent = p.message || "Updating...";
+        }
+      } catch {}
+    }, 250);
+    try {
+      await api("apply_update", {
+        launcher_url: latestUpdateInfo.launcher_download_url,
+        installer_url: latestUpdateInfo.installer_download_url,
+      });
+      toast("Update downloaded — restarting...");
+    } catch (e) {
+      toast(e.message, true);
+      btn.disabled = false;
+    } finally {
+      clearInterval(timer);
+    }
+  }
+
+  function openReleasesPage() {
+    const url = latestUpdateInfo?.release_page_url || "https://github.com/Kebinnnnn1/Horizon-Offline/releases";
+    api("open_url", { url });
+  }
+
+  async function loadPistonInfo() {
+    try {
+      const p = await api("piston_info");
+      const badge = document.getElementById("pistonBadge");
+      const meta = document.getElementById("pistonMetaText");
+      const btn = document.getElementById("btnPistonDownload");
+      const relDate = (p.release_time || "").slice(0, 10);
+      if (p.downloaded) {
+        badge.className = "badge badge-success";
+        badge.textContent = "26.4 Ready";
+        meta.textContent = `Piston API • Release ${relDate} • Downloaded`;
+        btn.textContent = "Re-verify 26.4";
+      } else {
+        badge.className = "badge badge-warn";
+        badge.textContent = "26.4 Release";
+        meta.textContent = `Piston API • Released ${relDate}`;
+        btn.textContent = "Download 26.4";
+      }
+    } catch {
+      document.getElementById("pistonMetaText").textContent = "Piston API offline (use local .minecraft)";
+    }
+  }
+
+  function syncConfigUI() {
+    const c = state.config;
+    const name = c.player_name || "RustPlayer";
+    document.getElementById("navPlayerName").textContent = name;
+    document.getElementById("cfgPlayerName").value = name;
+    document.getElementById("cfgFullscreen").classList.toggle("on", !!c.fullscreen);
+    document.getElementById("cfgMcDir").value = c.minecraft_dir || "";
+    document.getElementById("cfgJavaHome").value = c.java_home || "";
+    document.getElementById("cfgServerJar").value = c.server_jar_path || "";
+    document.getElementById("cfgWidth").value = c.width || 1280;
+    document.getElementById("cfgHeight").value = c.height || 720;
+    document.getElementById("chOp").value = name;
+  }
+
+  async function saveSettings(silent = false) {
+    const updated = {
+      ...state.config,
+      player_name: document.getElementById("cfgPlayerName").value.trim() || "RustPlayer",
+      fullscreen: document.getElementById("cfgFullscreen").classList.contains("on"),
+      minecraft_dir: document.getElementById("cfgMcDir").value.trim() || null,
+      java_home: document.getElementById("cfgJavaHome").value.trim() || null,
+      server_jar_path: document.getElementById("cfgServerJar").value.trim() || null,
+      width: parseInt(document.getElementById("cfgWidth").value, 10) || 1280,
+      height: parseInt(document.getElementById("cfgHeight").value, 10) || 720,
+    };
+    state.config = await api("save_config", updated);
+    syncConfigUI();
+    if (!silent) toast("Settings saved");
+  }
+
+  document.getElementById("cfgPlayerName").addEventListener("change", () => saveSettings(true));
+  document.getElementById("cfgFullscreen").addEventListener("click", function() {
+    this.classList.toggle("on");
+    saveSettings(true);
+  });
+
+  // ---- Interactive 3D Minecraft Skin Preview (Pure CSS3D + Pixelated Canvas UV Slicing) ----
+  let skinRotY = -24;
+  let skinRotX = -8;
+  let skinDragging = false;
+  let skinLastX = 0, skinLastY = 0;
+  let skinAutoSpin = true;
+
+  function makeDefaultSkinCanvas() {
+    const c = document.createElement("canvas");
+    c.width = 64; c.height = 64;
+    const x = c.getContext("2d");
+    x.imageSmoothingEnabled = false;
+    // Head base (0..32, 0..16)
+    x.fillStyle = "#C6936B"; x.fillRect(0, 0, 32, 16);
+    // Hair top/back/sides
+    x.fillStyle = "#4A2E1B";
+    x.fillRect(8, 0, 8, 8);   // top
+    x.fillRect(24, 8, 8, 8);  // back
+    x.fillRect(0, 8, 8, 4);   // right side hair
+    x.fillRect(16, 8, 8, 4);  // left side hair
+    x.fillRect(8, 8, 8, 2);   // front hairline
+    x.fillRect(8, 10, 1, 1); x.fillRect(15, 10, 1, 1);
+    // Face (8,8 -> 16,16)
+    x.fillStyle = "#FFFFFF"; x.fillRect(9, 12, 2, 1); x.fillRect(13, 12, 2, 1);
+    x.fillStyle = "#49469B"; x.fillRect(10, 12, 1, 1); x.fillRect(13, 12, 1, 1);
+    x.fillStyle = "#9C6B49"; x.fillRect(11, 13, 2, 1);
+    x.fillStyle = "#6F4329"; x.fillRect(10, 14, 4, 1);
+    // Body (16..40, 16..32) — Rust orange tee
+    x.fillStyle = "#FF6A1A"; x.fillRect(16, 16, 24, 16);
+    x.fillStyle = "#E55300"; x.fillRect(20, 29, 8, 3); x.fillRect(32, 29, 8, 3);
+    x.fillStyle = "#D44800"; x.fillRect(22, 22, 4, 4);
+    // Right Arm (40..56, 16..32) & Left Arm (32..48, 48..64)
+    x.fillStyle = "#C6936B"; x.fillRect(40, 16, 16, 16); x.fillRect(32, 48, 16, 16);
+    x.fillStyle = "#FF6A1A"; x.fillRect(40, 16, 16, 8); x.fillRect(32, 48, 16, 8);
+    // Right Leg (0..16, 16..32) & Left Leg (16..32, 48..64) — Dark slate pants + shoes
+    x.fillStyle = "#2E3A59"; x.fillRect(0, 16, 16, 16); x.fillRect(16, 48, 16, 16);
+    x.fillStyle = "#232A3D"; x.fillRect(0, 30, 16, 2); x.fillRect(16, 62, 16, 2);
+    return c;
+  }
+
+  function sliceFace(img, sx, sy, sw, sh, shade = 0) {
+    const c = document.createElement("canvas");
+    c.width = sw; c.height = sh;
+    const ctx = c.getContext("2d");
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+    if (shade > 0) {
+      ctx.fillStyle = `rgba(0,0,0,${shade})`;
+      ctx.fillRect(0, 0, sw, sh);
+    }
+    return c.toDataURL();
+  }
+
+  function buildBox(w, h, d, faces, extraClass = "", pos = [0, 0, 0]) {
+    const el = document.createElement("div");
+    el.className = "mc-part " + extraClass;
+    el.style.transform = `translate3d(${pos[0]}px, ${pos[1]}px, ${pos[2]}px)`;
+
+    const defs = [
+      { key: "front",  fw: w, fh: h, tr: `translate3d(${-w/2}px, ${-h/2}px, ${d/2}px)` },
+      { key: "back",   fw: w, fh: h, tr: `translate3d(${-w/2}px, ${-h/2}px, ${-d/2}px) rotateY(180deg)` },
+      { key: "right",  fw: d, fh: h, tr: `translate3d(${-w/2 - d/2}px, ${-h/2}px, 0px) rotateY(-90deg)` },
+      { key: "left",   fw: d, fh: h, tr: `translate3d(${w/2 - d/2}px, ${-h/2}px, 0px) rotateY(90deg)` },
+      { key: "top",    fw: w, fh: d, tr: `translate3d(${-w/2}px, ${-h/2 - d/2}px, 0px) rotateX(90deg)` },
+      { key: "bottom", fw: w, fh: d, tr: `translate3d(${-w/2}px, ${h/2 - d/2}px, 0px) rotateX(-90deg)` },
+    ];
+    for (const f of defs) {
+      const div = document.createElement("div");
+      div.className = "mc-face";
+      div.style.width = f.fw + "px";
+      div.style.height = f.fh + "px";
+      div.style.transform = f.tr;
+      div.style.backgroundImage = `url(${faces[f.key]})`;
+      el.appendChild(div);
+    }
+    return el;
+  }
+
+  function buildSkin3D(sourceImg) {
+    const rig = document.getElementById("mcRig");
+    rig.innerHTML = "";
+    const U = 3.5; // 1 Minecraft pixel = 3.5px (perfect 1:1 voxel ratio!)
+    const modern = sourceImg.height >= 64;
+
+    const uvBox = (x, y, w, h, d) => ({
+      top:    sliceFace(sourceImg, x + d,         y,     w, d, 0.00),
+      bottom: sliceFace(sourceImg, x + d + w,     y,     w, d, 0.22),
+      right:  sliceFace(sourceImg, x,             y + d, d, h, 0.12),
+      front:  sliceFace(sourceImg, x + d,         y + d, w, h, 0.00),
+      left:   sliceFace(sourceImg, x + d + w,     y + d, d, h, 0.14),
+      back:   sliceFace(sourceImg, x + d + w + d, y + d, w, h, 0.18),
+    });
+
+    // Head (8x8x8) at y = -12*U
+    rig.appendChild(buildBox(8*U, 8*U, 8*U, uvBox(0, 0, 8, 8, 8), "", [0, -12*U, 0]));
+    // Hat overlay (slightly larger 8.6x8.6x8.6)
+    rig.appendChild(buildBox(8.6*U, 8.6*U, 8.6*U, uvBox(32, 0, 8, 8, 8), "", [0, -12*U, 0]));
+    // Body (8x12x4) at y = -2*U
+    rig.appendChild(buildBox(8*U, 12*U, 4*U, uvBox(16, 16, 8, 12, 4), "", [0, -2*U, 0]));
+    // Right Arm (4x12x4) at x = -6*U, y = -2*U
+    rig.appendChild(buildBox(4*U, 12*U, 4*U, uvBox(40, 16, 4, 12, 4), "", [-6*U, -2*U, 0]));
+    // Left Arm (4x12x4) at x = +6*U, y = -2*U
+    const lArmUV = modern ? uvBox(32, 48, 4, 12, 4) : uvBox(40, 16, 4, 12, 4);
+    rig.appendChild(buildBox(4*U, 12*U, 4*U, lArmUV, "", [6*U, -2*U, 0]));
+    // Right Leg (4x12x4) at x = -2*U, y = +10*U
+    rig.appendChild(buildBox(4*U, 12*U, 4*U, uvBox(0, 16, 4, 12, 4), "", [-2*U, 10*U, 0]));
+    // Left Leg (4x12x4) at x = +2*U, y = +10*U
+    const lLegUV = modern ? uvBox(16, 48, 4, 12, 4) : uvBox(0, 16, 4, 12, 4);
+    rig.appendChild(buildBox(4*U, 12*U, 4*U, lLegUV, "", [2*U, 10*U, 0]));
+
+    // Navbar head avatar (8x8 + hat)
+    const headCanvas = document.getElementById("navHeadCanvas");
+    const hctx = headCanvas.getContext("2d");
+    hctx.imageSmoothingEnabled = false;
+    hctx.clearRect(0, 0, 8, 8);
+    hctx.drawImage(sourceImg, 8, 8, 8, 8, 0, 0, 8, 8);
+    hctx.drawImage(sourceImg, 40, 8, 8, 8, 0, 0, 8, 8);
+  }
+
+  function renderSkinPreview(dataUrl) {
+    if (!dataUrl) {
+      buildSkin3D(makeDefaultSkinCanvas());
+      return;
+    }
+    const img = new Image();
+    img.onload = () => buildSkin3D(img);
+    img.src = dataUrl;
+  }
+
+  // Interactive 3D drag + gentle auto-turntable
+  const skinStageEl = document.getElementById("skinStage");
+  const mcRigEl = document.getElementById("mcRig");
+  function applyRigTransform() {
+    mcRigEl.style.transform = `translateY(-4px) rotateX(${skinRotX}deg) rotateY(${skinRotY}deg)`;
+  }
+  skinStageEl.addEventListener("mousedown", (e) => {
+    skinDragging = true;
+    skinAutoSpin = false;
+    skinLastX = e.clientX;
+    skinLastY = e.clientY;
+  });
+  window.addEventListener("mousemove", (e) => {
+    if (!skinDragging) return;
+    const dx = e.clientX - skinLastX;
+    const dy = e.clientY - skinLastY;
+    skinLastX = e.clientX;
+    skinLastY = e.clientY;
+    skinRotY += dx * 0.9;
+    skinRotX = Math.max(-35, Math.min(25, skinRotX - dy * 0.5));
+    applyRigTransform();
+  });
+  window.addEventListener("mouseup", () => { skinDragging = false; });
+  setInterval(() => {
+    if (skinAutoSpin && !skinDragging) {
+      skinRotY = (skinRotY + 0.55) % 360;
+      applyRigTransform();
+    }
+  }, 32);
+
+  async function pickSkin() {
+    try {
+      const res = await api("pick_skin");
+      if (res.data_url) {
+        state.skin_data_url = res.data_url;
+        renderSkinPreview(res.data_url);
+        toast("Skin updated!");
+        refreshConsoleLogs();
+      }
+    } catch (e) { toast(e.message, true); }
+  }
+
+  async function resetSkin() {
+    try {
+      await api("reset_skin");
+      state.skin_data_url = null;
+      renderSkinPreview(null);
+      toast("Skin reset to default");
+      refreshConsoleLogs();
+    } catch (e) { toast(e.message, true); }
+  }
+
+  // ---- Window Drag & Double-Click Maximize ----
+  ["titlebar", "consoleDragBar"].forEach((id) => {
+    const bar = document.getElementById(id);
+    if (!bar) return;
+    bar.addEventListener("mousedown", (e) => {
+      if (e.button !== 0) return;
+      if (e.target.closest("button, input, select, a, .nav-links, .win-controls-fixed")) return;
+      api("win_drag").catch(() => {});
+    });
+    bar.addEventListener("dblclick", (e) => {
+      if (e.target.closest("button, input, select, a, .nav-links, .win-controls-fixed")) return;
+      api("win_max").catch(() => {});
+    });
+  });
+
+  // ---- Console Sidebar ----
+  function toggleConsoleSidebar() {
+    const shell = document.getElementById("appShell");
+    const el = document.getElementById("consoleSidebar");
+    const dot = document.getElementById("consoleDot");
+    el.classList.toggle("open");
+    const isOpen = el.classList.contains("open");
+    shell.classList.toggle("console-open", isOpen);
+    if (dot) dot.classList.toggle("active", isOpen);
+    if (isOpen) refreshConsoleLogs();
+  }
+
+  let lastLogCount = -1;
+  async function refreshConsoleLogs() {
+    try {
+      const logs = await api("logs");
+      if (!Array.isArray(logs)) return;
+      if (logs.length === lastLogCount && logs.length > 0) return;
+      lastLogCount = logs.length;
+      const body = document.getElementById("consoleLogBody");
+      body.innerHTML = logs.map(l =>
+        `<div class="log-line"><span class="log-ts">${esc(l.ts)}</span><span class="log-src">[${esc(l.source)}]</span><span class="log-lvl-${esc(l.level)}">${esc(l.message)}</span></div>`
+      ).join("");
+      body.scrollTop = body.scrollHeight;
+    } catch {}
+  }
+
+  async function clearConsoleLogs() {
+    lastLogCount = -1;
+    await api("clear_logs");
+    refreshConsoleLogs();
+  }
+
+  function copyConsoleLogs() {
+    const text = document.getElementById("consoleLogBody").innerText;
+    copyText(text, "Console logs copied to clipboard");
+  }
+
+  setInterval(() => {
+    if (document.getElementById("consoleSidebar").classList.contains("open")) {
+      refreshConsoleLogs();
+    }
+  }, 1500);
+
+  // Load crisp Inter font asynchronously after boot (never blocks startup)
+  (function loadFontsAsync() {
+    const l = document.createElement("link");
+    l.rel = "stylesheet";
+    l.href = "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap";
+    document.head.appendChild(l);
+  })();
+
+  function renderEngine() {
+    const e = state.engine;
+    const badge = document.getElementById("engineBadge");
+    const txt = document.getElementById("engineStatusText");
+    if (e.engine_installed && e.resources_ready) {
+      badge.className = "badge badge-success";
+      badge.innerHTML = '<span class="dot"></span>Ready';
+      txt.textContent = "Horizon Engine 26.4 binaries and game resources are verified and ready.";
+    } else if (e.engine_installed) {
+      badge.className = "badge badge-warn";
+      badge.innerHTML = '<span class="dot"></span>Needs Prepare';
+      txt.textContent = e.resources_message || "Engine installed. Run Prepare Resources once to import textures & sounds.";
+    } else {
+      badge.className = "badge badge-danger";
+      badge.innerHTML = '<span class="dot"></span>Not Installed';
+      txt.textContent = "Click 'Download Engine (71 MB)' to install Horizon Engine 26.4 into engine/horizon-26.4/.";
+    }
+  }
+
+  function renderQuickWorlds() {
+    const box = document.getElementById("quickWorldsList");
+    if (!state.worlds.length) {
+      box.innerHTML = '<div class="empty">No worlds yet. Click <strong>+ New World</strong> to start playing!</div>';
+      return;
+    }
+    box.innerHTML = state.worlds.slice(0, 3).map(w => `
+      <div class="list-item">
+        <div class="item-icon">W</div>
+        <div class="item-meta">
+          <div class="item-title">${esc(w.name)}</div>
+          <div class="item-sub">${fmtBytes(w.size_bytes)} • ${esc(w.last_modified)}</div>
+        </div>
+        <button class="btn btn-primary btn-sm" onclick="launchGame({world: '${esc(w.name)}'})">Play</button>
+      </div>
+    `).join("");
+  }
+
+  async function launchGame(req = {}) {
+    await saveSettings(true);
+    try {
+      const res = await api("launch_game", req);
+      toast("Launched Horizon Client (PID " + res.pid + ")");
+    } catch (e) {
+      toast(e.message, true);
+    }
+  }
+
+  document.getElementById("heroPlayBtn").addEventListener("click", () => launchGame({}));
+  document.getElementById("navLaunchBtn").addEventListener("click", () => launchGame({}));
+
+  document.getElementById("btnPistonDownload").addEventListener("click", async () => {
+    const btn = document.getElementById("btnPistonDownload");
+    btn.disabled = true;
+    startTaskPoll("engine");
+    try {
+      const include_sounds = document.getElementById("chkPistonSounds").checked;
+      const res = await api("piston_download", { include_sounds });
+      if (res.engine) { state.engine = res.engine; renderEngine(); }
+      await loadPistonInfo();
+      toast("Minecraft 26.4 downloaded via Piston API! Now click Prepare Resources.");
+      refreshConsoleLogs();
+    } catch (e) {
+      toast(e.message, true);
+      refreshConsoleLogs();
+    } finally {
+      stopTaskPoll();
+      btn.disabled = false;
+    }
+  });
+
+  document.getElementById("btnDownloadEngine").addEventListener("click", async () => {
+    const btn = document.getElementById("btnDownloadEngine");
+    btn.disabled = true;
+    startTaskPoll("engine");
+    try {
+      state.engine = await api("download_engine");
+      renderEngine();
+      toast("Horizon Engine 26.4 installed!");
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      stopTaskPoll();
+      btn.disabled = false;
+    }
+  });
+
+  document.getElementById("btnPrepareResources").addEventListener("click", async () => {
+    await saveSettings(true);
+    const btn = document.getElementById("btnPrepareResources");
+    btn.disabled = true;
+    startTaskPoll("prepare");
+    try {
+      state.engine = await api("prepare_resources");
+      renderEngine();
+      toast("Resources prepared!");
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      stopTaskPoll();
+      btn.disabled = false;
+    }
+  });
+
+  // ---- Content Manager ----
+  async function refreshContent() {
+    try {
+      const data = await api("list_content");
+      state.worlds = data.worlds || [];
+      state.resourcepacks = data.resourcepacks || [];
+      state.mods = data.mods || [];
+      renderContent();
+      renderQuickWorlds();
+    } catch (e) {
+      toast(e.message, true);
+    }
+  }
+
+  function renderContent() {
+    const tab = state.contentTab;
+    const q = (document.getElementById("contentSearch").value || "").toLowerCase();
+    const list = document.getElementById("contentList");
+    const primaryBtn = document.getElementById("btnContentPrimary");
+    const folderBtn = document.getElementById("btnContentFolder");
+
+    if (tab === "worlds") {
+      primaryBtn.textContent = "+ New World";
+      primaryBtn.onclick = openNewWorldModal;
+      folderBtn.onclick = () => openFolder("saves");
+      const items = state.worlds.filter(w => w.name.toLowerCase().includes(q));
+      if (!items.length) {
+        list.innerHTML = '<div class="empty">No worlds found in <span class="mono">game/saves/</span>.</div>';
+        return;
+      }
+      list.innerHTML = items.map(w => `
+        <div class="list-item">
+          <div class="item-icon">W</div>
+          <div class="item-meta">
+            <div class="item-title">${esc(w.name)}</div>
+            <div class="item-sub">${fmtBytes(w.size_bytes)} • Updated ${esc(w.last_modified)}</div>
+          </div>
+          <div class="row">
+            <button class="btn btn-primary btn-sm" onclick="launchGame({world: '${esc(w.name)}'})">Play</button>
+            <button class="btn btn-secondary btn-sm" onclick="backupWorld('${esc(w.name)}')">Backup</button>
+            <button class="btn btn-danger btn-sm" onclick="deleteWorld('${esc(w.name)}')">Delete</button>
+          </div>
+        </div>
+      `).join("");
+    } else {
+      const kind = tab === "resourcepacks" ? "resourcepack" : "mod";
+      const folderKey = tab === "resourcepacks" ? "resourcepacks" : "mods";
+      primaryBtn.textContent = kind === "mod" ? "+ Import Mod" : "+ Import Resource Pack";
+      primaryBtn.onclick = () => importContent(kind);
+      folderBtn.onclick = () => openFolder(folderKey);
+      const raw = tab === "resourcepacks" ? state.resourcepacks : state.mods;
+      const items = raw.filter(i => i.name.toLowerCase().includes(q));
+      if (!items.length) {
+        list.innerHTML = `<div class="empty">No ${tab === "mods" ? "mods" : "resource packs"} installed yet. Click <strong>${primaryBtn.textContent}</strong> or drop files into <span class="mono">game/${folderKey}/</span>.</div>`;
+        return;
+      }
+      list.innerHTML = items.map(i => `
+        <div class="list-item">
+          <div class="item-icon">${kind === "mod" ? "M" : "R"}</div>
+          <div class="item-meta">
+            <div class="item-title">${esc(i.name)}</div>
+            <div class="item-sub">${esc(i.file_name)} • ${fmtBytes(i.size_bytes)} • ${i.enabled ? "Enabled" : "Disabled"}</div>
+          </div>
+          <div class="row">
+            <button class="switch ${i.enabled ? "on" : ""}" onclick="toggleContent('${kind}', '${esc(i.file_name)}')" title="Toggle enabled"></button>
+            <button class="btn btn-danger btn-sm" onclick="deleteContent('${kind}', '${esc(i.file_name)}')">Delete</button>
+          </div>
+        </div>
+      `).join("");
+    }
+  }
+
+  async function importContent(kind) {
+    try {
+      const res = await api("import_content", { kind });
+      if (res.imported) {
+        toast("Imported " + res.imported);
+        refreshContent();
+      }
+    } catch (e) { toast(e.message, true); }
+  }
+  async function toggleContent(kind, file_name) {
+    try {
+      await api("toggle_content", { kind, file_name });
+      refreshContent();
+    } catch (e) { toast(e.message, true); }
+  }
+  async function deleteContent(kind, file_name) {
+    try {
+      await api("delete_content", { kind, file_name });
+      toast("Removed " + file_name);
+      refreshContent();
+    } catch (e) { toast(e.message, true); }
+  }
+  async function backupWorld(name) {
+    try {
+      const res = await api("backup_world", { name });
+      toast("World backed up to " + res.backup_path);
+    } catch (e) { toast(e.message, true); }
+  }
+  async function deleteWorld(name) {
+    try {
+      await api("delete_world", { name });
+      toast("Deleted world " + name);
+      refreshContent();
+    } catch (e) { toast(e.message, true); }
+  }
+
+  // ---- Modrinth-Style Server Browser ----
+  function renderSavedServers() {
+    const list = document.getElementById("savedServersList");
+    document.getElementById("serverCountBadge").textContent = state.saved_servers.length + " Saved Servers";
+    if (!state.saved_servers.length) {
+      list.innerHTML = '<div class="empty">No saved servers yet. Add a LAN or Playit.gg server above.</div>';
+      return;
+    }
+    list.innerHTML = state.saved_servers.map(s => {
+      const p = state.pings[s.id];
+      let statusBadge = '<span class="badge badge-muted"><span class="dot"></span>Unchecked</span>';
+      if (p) {
+        statusBadge = p.online
+          ? `<span class="badge badge-success"><span class="dot"></span>Online • ${p.latency_ms}ms</span>`
+          : '<span class="badge badge-danger"><span class="dot"></span>Offline</span>';
+      }
+      const addr = `${s.address}:${s.port}`;
+      return `
+        <div class="list-item">
+          <div class="item-icon">${esc((s.name || "S").charAt(0).toUpperCase())}</div>
+          <div class="item-meta">
+            <div class="row" style="gap: 8px;">
+              <span class="item-title">${esc(s.name)}</span>
+              <span class="badge badge-warn" style="padding: 2px 8px; font-size: 11px;">${esc(s.tag || "Server")}</span>
+              ${statusBadge}
+            </div>
+            <div class="item-sub">${esc(addr)} ${s.description ? "• " + esc(s.description) : ""}</div>
+          </div>
+          <div class="row">
+            <button class="btn btn-primary btn-sm" onclick="launchGame({server_address: '${esc(addr)}'})">Join</button>
+            <button class="btn btn-secondary btn-sm" onclick="copyText('${esc(addr)}')">Copy</button>
+            <button class="btn btn-danger btn-sm" onclick="deleteSavedServer('${esc(s.id)}')">Delete</button>
+          </div>
+        </div>
+      `;
+    }).join("");
+  }
+
+  document.getElementById("btnPingAll").addEventListener("click", async () => {
+    try {
+      const results = await api("ping_servers");
+      results.forEach(r => state.pings[r.id] = r);
+      renderSavedServers();
+      toast("Server statuses updated");
+    } catch (e) { toast(e.message, true); }
+  });
+
+  async function deleteSavedServer(id) {
+    state.saved_servers = await api("delete_server_entry", { id });
+    renderSavedServers();
+    toast("Server removed");
+  }
+
+  // ---- Hosted Servers (LAN + Playit.gg) ----
+  async function refreshHostedServers() {
+    try {
+      const data = await api("list_hosted_servers");
+      state.hosted_servers = data.servers || [];
+      state.lan_ip = data.lan_ip || "127.0.0.1";
+      state.playit = data.playit || {};
+      renderHostedServers();
+      renderPlayit();
+    } catch (e) { toast(e.message, true); }
+  }
+
+  function renderHostedServers() {
+    const firstPort = state.hosted_servers[0]?.port || 25565;
+    document.getElementById("lanIpDisplay").textContent = `${state.lan_ip}:${firstPort}`;
+    const list = document.getElementById("hostedServersList");
+    if (!state.hosted_servers.length) {
+      list.innerHTML = '<div class="empty">No local Horizon servers created yet. Click <strong>+ Create Server</strong> to host on your PC, LAN, or Playit.gg!</div>';
+      return;
+    }
+    list.innerHTML = state.hosted_servers.map(s => `
+      <div class="card" style="padding: 16px;">
+        <div class="between" style="flex-wrap: wrap;">
+          <div class="row">
+            <div class="item-icon">${s.running ? "▶" : "■"}</div>
+            <div>
+              <div class="row" style="gap: 8px;">
+                <span class="item-title">${esc(s.id)}</span>
+                <span class="badge ${s.running ? "badge-success" : "badge-muted"}"><span class="dot"></span>${esc(s.status_summary)}</span>
+              </div>
+              <div class="item-sub">World: ${esc(s.world)} • Port ${s.port} • LAN ${esc(state.lan_ip)}:${s.port}</div>
+            </div>
+          </div>
+          <div class="row">
+            ${s.running
+              ? `<button class="btn btn-primary btn-sm" onclick="launchGame({server_address: '127.0.0.1:${s.port}'})">Join Local</button>
+                 <button class="btn btn-secondary btn-sm" onclick="hostedAction('${esc(s.id)}','restart')">Restart</button>
+                 <button class="btn btn-danger btn-sm" onclick="hostedAction('${esc(s.id)}','stop')">Stop</button>`
+              : `<button class="btn btn-primary btn-sm" onclick="hostedAction('${esc(s.id)}','start')">Start Server</button>`
+            }
+            <button class="btn btn-secondary btn-sm" onclick="hostedAction('${esc(s.id)}','backup')">Backup</button>
+            <button class="btn btn-secondary btn-sm" onclick="loadServerLogs('${esc(s.id)}')">Logs</button>
+            <button class="btn btn-danger btn-sm" onclick="deleteHosted('${esc(s.id)}')">Delete</button>
+          </div>
+        </div>
+        <div class="row mt-12">
+          <input class="input" id="cmd-${esc(s.id)}" placeholder="Send console command (e.g. list, say Hello, op RustPlayer)..." style="flex: 1;" />
+          <button class="btn btn-secondary btn-sm" onclick="sendServerCmd('${esc(s.id)}')">Send</button>
+        </div>
+        <div class="console-box mt-12" id="logs-${esc(s.id)}" style="display: none;"></div>
+      </div>
+    `).join("");
+  }
+
+  async function hostedAction(id, action) {
+    try {
+      const res = await api("hosted_server_action", { id, action });
+      state.hosted_servers = res.servers || [];
+      renderHostedServers();
+      toast(res.message || "Done");
+    } catch (e) { toast(e.message, true); }
+  }
+
+  async function sendServerCmd(id) {
+    const input = document.getElementById("cmd-" + id);
+    const command = input.value.trim();
+    if (!command) return;
+    try {
+      const res = await api("hosted_server_cmd", { id, command });
+      input.value = "";
+      const box = document.getElementById("logs-" + id);
+      box.style.display = "block";
+      box.textContent = (box.textContent ? box.textContent + "\n" : "") + "> " + command + "\n" + (res.output || "(ok)");
+      box.scrollTop = box.scrollHeight;
+    } catch (e) { toast(e.message, true); }
+  }
+
+  async function loadServerLogs(id) {
+    try {
+      const res = await api("hosted_server_logs", { id });
+      const box = document.getElementById("logs-" + id);
+      box.style.display = box.style.display === "none" ? "block" : "none";
+      box.textContent = res.logs || "No logs yet.";
+      box.scrollTop = box.scrollHeight;
+    } catch (e) { toast(e.message, true); }
+  }
+
+  async function deleteHosted(id) {
+    try {
+      const res = await api("delete_hosted_server", { id });
+      state.hosted_servers = res.servers || [];
+      renderHostedServers();
+      toast("Deleted hosted server " + id);
+    } catch (e) { toast(e.message, true); }
+  }
+
+  // ---- Playit.gg ----
+  function renderPlayit() {
+    const p = state.playit || {};
+    const badge = document.getElementById("playitBadge");
+    const installBtn = document.getElementById("btnPlayitInstall");
+    const startBtn = document.getElementById("btnPlayitStart");
+    const stopBtn = document.getElementById("btnPlayitStop");
+    const addrBox = document.getElementById("playitAddressBox");
+    const claimBox = document.getElementById("playitClaimBox");
+    const logsBox = document.getElementById("playitLogsBox");
+
+    installBtn.style.display = p.installed ? "none" : "inline-flex";
+    startBtn.style.display = p.installed && !p.running ? "inline-flex" : "none";
+    stopBtn.style.display = p.running ? "inline-flex" : "none";
+
+    if (p.running) {
+      badge.className = "badge badge-success";
+      badge.innerHTML = '<span class="dot"></span>Tunnel Active';
+    } else if (p.installed) {
+      badge.className = "badge badge-warn";
+      badge.innerHTML = '<span class="dot"></span>Installed';
+    } else {
+      badge.className = "badge badge-muted";
+      badge.innerHTML = '<span class="dot"></span>Not Installed';
+    }
+
+    if (p.tunnel_address) {
+      addrBox.style.display = "flex";
+      document.getElementById("playitAddressText").textContent = p.tunnel_address;
+    } else {
+      addrBox.style.display = "none";
+    }
+
+    if (p.claim_url && !p.tunnel_address) {
+      claimBox.style.display = "block";
+      document.getElementById("btnOpenPlayitClaim").onclick = () => api("open_url", { url: p.claim_url });
+    } else {
+      claimBox.style.display = "none";
+    }
+
+    if (p.logs && p.logs.length) {
+      logsBox.textContent = p.logs.join("\n");
+      logsBox.scrollTop = logsBox.scrollHeight;
+    }
+  }
+
+  function togglePlayitLogs() {
+    const box = document.getElementById("playitLogsBox");
+    box.style.display = box.style.display === "none" ? "block" : "none";
+  }
+
+  document.getElementById("btnPlayitInstall").addEventListener("click", async () => {
+    startTaskPoll("playit");
+    try {
+      state.playit = await api("playit_install");
+      renderPlayit();
+      toast("Playit.gg agent installed!");
+    } catch (e) { toast(e.message, true); }
+    finally { stopTaskPoll(); }
+  });
+
+  document.getElementById("btnPlayitStart").addEventListener("click", async () => {
+    try {
+      state.playit = await api("playit_start");
+      renderPlayit();
+      toast("Playit.gg tunnel started");
+    } catch (e) { toast(e.message, true); }
+  });
+
+  document.getElementById("btnPlayitStop").addEventListener("click", async () => {
+    try {
+      state.playit = await api("playit_stop");
+      renderPlayit();
+      toast("Playit.gg tunnel stopped");
+    } catch (e) { toast(e.message, true); }
+  });
+
+  // Poll playit status lightly when running so claim URL / tunnel address appear automatically
+  setInterval(async () => {
+    if (state.playit?.running) {
+      try {
+        state.playit = await api("playit_status");
+        renderPlayit();
+      } catch {}
+    }
+  }, 3000);
+
+  // ---- Firewall & Settings ----
+  function renderFirewallBadges() {
+    const active = state.firewall_active;
+    const html = active
+      ? '<span class="dot"></span>Firewall Allowed'
+      : '<span class="dot"></span>Firewall Not Configured';
+    const cls = active ? "badge badge-success" : "badge badge-warn";
+    ["lanFirewallBadge", "settingsFwBadge"].forEach(id => {
+      const el = document.getElementById(id);
+      el.className = cls;
+      el.innerHTML = html;
+    });
+  }
+
+  async function allowFirewall() {
+    try {
+      const res = await api("allow_firewall");
+      state.firewall_active = !!res.firewall_active;
+      renderFirewallBadges();
+      toast("Windows Firewall rules added!");
+    } catch (e) { toast(e.message, true); }
+  }
+
+  async function removeFirewall() {
+    try {
+      const res = await api("remove_firewall");
+      state.firewall_active = !!res.firewall_active;
+      renderFirewallBadges();
+      toast("Windows Firewall rules removed");
+    } catch (e) { toast(e.message, true); }
+  }
+
+  document.getElementById("btnHostAllowFw").addEventListener("click", allowFirewall);
+  document.getElementById("btnSettingsAllowFw").addEventListener("click", allowFirewall);
+  document.getElementById("btnSettingsRemoveFw").addEventListener("click", removeFirewall);
+  document.getElementById("btnLaunchUninstaller").addEventListener("click", async () => {
+    try { await api("launch_installer"); } catch (e) { toast(e.message, true); }
+  });
+
+  async function refreshScaffold() {
+    try {
+      const dirs = await api("get_scaffold");
+      document.getElementById("scaffoldList").innerHTML = dirs.map(d => `
+        <div class="list-item" style="padding: 11px 14px;">
+          <div class="item-meta">
+            <div class="item-title" style="font-size: 13.5px;">${esc(d.label)}</div>
+            <div class="item-sub">${esc(d.path)} ${d.name !== "root" ? `• ${d.item_count} files • ${fmtBytes(d.size_bytes)}` : ""}</div>
+          </div>
+          <button class="btn btn-secondary btn-sm" onclick="openFolder('${esc(d.name)}')">Open</button>
+        </div>
+      `).join("");
+    } catch (e) { toast(e.message, true); }
+  }
+
+  async function openFolder(target) {
+    try { await api("open_folder", { target }); } catch (e) { toast(e.message, true); }
+  }
+  async function browseFolder(inputId, title) {
+    const res = await api("pick_folder", { title });
+    if (res.path) document.getElementById(inputId).value = res.path;
+  }
+  async function browseFile(inputId, title) {
+    const res = await api("pick_file", { title });
+    if (res.path) document.getElementById(inputId).value = res.path;
+  }
+
+  // ---- Modals ----
+  function closeModals() {
+    document.querySelectorAll(".modal-backdrop").forEach(m => m.classList.remove("open"));
+  }
+  document.querySelectorAll(".modal-backdrop").forEach(bg => {
+    bg.addEventListener("click", e => { if (e.target === bg) closeModals(); });
+  });
+
+  function openNewWorldModal() { document.getElementById("modalNewWorld").classList.add("open"); }
+  function openAddServerModal() { document.getElementById("modalAddServer").classList.add("open"); }
+  function openCreateHostedModal() { document.getElementById("modalCreateHosted").classList.add("open"); }
+
+  async function submitNewWorld() {
+    const name = document.getElementById("nwName").value.trim() || "New World";
+    const seed = document.getElementById("nwSeed").value.trim() || null;
+    const creative = document.getElementById("nwMode").value === "creative";
+    closeModals();
+    await launchGame({ world: name, seed, creative });
+  }
+
+  async function submitAddServer() {
+    const name = document.getElementById("asName").value.trim();
+    const address = document.getElementById("asAddress").value.trim();
+    const port = parseInt(document.getElementById("asPort").value, 10) || 25565;
+    if (!name || !address) return toast("Name and address are required", true);
+    const entry = {
+      id: "srv-" + Date.now(),
+      name,
+      address,
+      port,
+      tag: document.getElementById("asTag").value,
+      description: document.getElementById("asDesc").value.trim(),
+      last_played: null,
+    };
+    state.saved_servers = await api("save_server_entry", entry);
+    closeModals();
+    renderSavedServers();
+    toast("Saved server " + name);
+  }
+
+  async function submitCreateHosted() {
+    const id = document.getElementById("chId").value.trim();
+    if (!id) return toast("Server ID is required", true);
+    const req = {
+      id,
+      world: document.getElementById("chWorld").value.trim() || "world",
+      port: parseInt(document.getElementById("chPort").value, 10) || 25565,
+      seed: document.getElementById("chSeed").value.trim() || null,
+      op_name: document.getElementById("chOp").value.trim() || null,
+      offline: document.getElementById("chOffline").classList.contains("on"),
+      whitelist: document.getElementById("chWhitelist").classList.contains("on"),
+    };
+    closeModals();
+    try {
+      const res = await api("create_hosted_server", req);
+      state.hosted_servers = res.servers || [];
+      renderHostedServers();
+      toast("Created server '" + res.id + "'");
+    } catch (e) { toast(e.message, true); }
+  }
+
+  loadOverview();
+</script>
+</body>
+</html>

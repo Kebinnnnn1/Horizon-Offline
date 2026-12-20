@@ -1,16 +1,7 @@
-# Rust / build outputs and local binaries (never commit game or launcher binaries)
-target/
-dist/
-installer/Output/
-installer/payload/
-*.exe
-*.dll
-*.hmod
-*.wasm
-*.zip
-*.tar.xz
-
-# Local packaging helper & environment / OS artifacts
-package-installer.ps1
+/target
+**/*.rs.bk
+*.pdb
+*.tmp
+*.log
 .DS_Store
 Thumbs.db

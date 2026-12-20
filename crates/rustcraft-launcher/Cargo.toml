@@ -1,0 +1,17 @@
+[package]
+name = "rustcraft-launcher"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "rustcraft"
+path = "src/main.rs"
+
+[dependencies]
+rustcraft-core = { path = "../rustcraft-core" }
+serde.workspace = true
+serde_json.workspace = true
+tao.workspace = true
+wry.workspace = true
+rfd.workspace = true
+open.workspace = true

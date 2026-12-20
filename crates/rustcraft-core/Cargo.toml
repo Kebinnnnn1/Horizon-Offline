@@ -1,0 +1,14 @@
+[package]
+name = "rustcraft-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+reqwest.workspace = true
+zip.workspace = true
+walkdir.workspace = true
+dirs.workspace = true
+chrono.workspace = true
+sha2 = "0.10"

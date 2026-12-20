@@ -1,57 +1,40 @@
-# Horizon Offline
+# RustCraft (Horizon Offline)
 
-Native **Rust** offline launcher and all-in-one Windows **Inno Setup 6** installer for **Horizon** (`horizon-client.exe`).
+An offline-first, pure-Rust launcher, server host, auto-updater, and custom installer for **Horizon Engine 26.4** (Minecraft: Java Edition rewritten in Rust), styled after [rustify.rs](https://rustify.rs/).
 
-- **100% Native Rust Launcher (`HorizonOffline.exe`)** — built with `eframe`/`egui` (`windows_subsystem = "windows"`, zero Python runtime, zero console popups).
-- **Automatic Vanilla Sync & Prepare** — verifies and syncs official vanilla Minecraft `26.3` files and Java 25 automatically with SHA-1 verification and parallel resumable downloads.
-- **Offline Play & LAN Multiplayer** — launches `horizon-client.exe` directly with custom offline usernames (no sign-in required), one-click Windows Firewall setup for LAN hosting/discovery (`UDP 4445` + `TCP`), and a local IP copy helper for Direct Connection.
-- **Custom Skins** — upload `64×64`, `64×32`, or HD `128×128` PNG skins (HD skins auto-convert cleanly for Horizon), preview Front & Back sprites, toggle Classic/Slim arms, and switch saved skins anytime.
-- **Shaders, Resource Packs & Mods** — manage `.zip`/`.hshader` shader packs, `.zip`/folder resource packs, and `.hmod` mods right from the launcher.
-- **No copyrighted Mojang/Minecraft files are bundled or hosted.**
+Repository: [github.com/Kebinnnnn1/Horizon-Offline](https://github.com/Kebinnnnn1/Horizon-Offline)
 
----
+## Features
+- **Native Frameless Desktop App**: Custom draggable top bar, in-app Minimize/Maximize/Close controls, embedded `.ico` icon, `PerMonitorV2` HiDPI crisp typography, container-query responsive layout, and collapsible live **Console Log** sidebar.
+- **Interactive 3D Minecraft Skin Preview**: Pure CSS3D voxel-proportioned character with drag-to-rotate (360°), auto-turntable, and custom `64×64` / `64×32` `.png` skin upload.
+- **One-Click Horizon Engine 26.4 + Piston API + Portable Java 25**:
+  - Downloads Horizon Engine 26.4 directly from Azure Blob Storage (`horizonofflinefiles.blob.core.windows.net`).
+  - Queries Mojang's Piston Meta API strictly for `26.4`, downloads client/server/libraries/assets, and syncs the exact pinned manifest for `horizon-prepare`.
+  - Automatically downloads and manages portable **Eclipse Temurin Java 25** inside `tools/java-25/`.
+- **Content Manager**: Manage **Worlds** (Play, Create with seed/mode, Zip Backup, Delete), **Resource Packs**, and **Mods** (`.hmod` / `.wasm`).
+- **Modrinth-Style Servers + LAN / Playit.gg Hosting**: Saved server browser with live TCP ping, plus local `horizon-server.exe` hosting with auto-detected LAN IP and built-in **Playit.gg** tunnel integration.
+- **Built-in App Auto-Updater**: Checks **GitHub Releases** (`Kebinnnnn1/Horizon-Offline`) with automatic fallback to **Azure Blob Storage** (`latest.json`), downloads new binaries in-place, and restarts automatically.
+- **Custom Installer & Zero-Trace Uninstaller (`rustcraft-installer.exe`)**:
+  - **Install / Update**, **Clean Install**, **Full Clean Uninstall (Zero Traces)**, **Keep Worlds/Mods/Piston**, and **Custom Uninstall** with 8 individual checkboxes + **Allow Windows Firewall**.
 
-## Install (Windows)
+## Releasing Updates (GitHub Actions + Azure for Students)
+1. Bump `version` in `Cargo.toml` (e.g., `0.1.0` → `0.2.0`).
+2. Commit and push a version tag:
+   ```powershell
+   git tag v0.2.0
+   git push origin main --tags
+   ```
+3. `.github/workflows/release.yml` automatically builds `rustcraft.exe`, `rustcraft-installer.exe`, and `latest.json` on Windows and publishes a **GitHub Release** — every installed copy of RustCraft will immediately detect the update under **Settings → App Updates**.
 
-1. Download `Horizon-Offline-Setup-<version>.exe` from [Releases](https://github.com/Kebinnnnn1/Horizon-Offline/releases) and run it.
-2. Open **Horizon Offline**.
-3. On the **Play** tab:
-   - Enter your **Username**.
-   - Click **Setup & Prepare** once (syncs official Minecraft `26.3`, Java 25, and builds Horizon resources).
-   - Click **Play Offline**.
-
-### Switching Minecraft versions
-
-Each Horizon engine build targets one Minecraft version (from its `research-lock.json`), so switching versions means switching engines. Engines now install **side-by-side** under `%APPDATA%\horizon-offline\engine\<mc-version>\`:
-
-1. Open the **Versions** tab → **Installed engines** → paste a new engine `.zip` URL and click **Download**, or click **Import .zip** for an engine you already downloaded.
-2. The new engine is selected automatically. Switch back and forth anytime from the **Version** dropdown on the **Play** tab, or the **Switch** button in the Versions list (versions with an engine show **PLAYABLE**).
-3. Run **Setup & Prepare** once per version. Prepared data is stored separately for each version under `resources\<mc-version>\`.
-
----
+### Using Your Azure for Students Credit
+- **Azure Blob Storage** (already hosting `horizonofflinefiles.blob.core.windows.net/releases/`): Add a container SAS URL as a GitHub Repository Secret named `AZURE_STORAGE_SAS_URL` so GitHub Actions automatically mirrors `latest.json`, `rustcraft.exe`, and `rustcraft-installer.exe` to Azure Blob Storage as a fast backup CDN.
+- **Azure Static Web Apps (Free Tier)**: Host a Rustify-styled download landing page pointing directly to your latest GitHub / Azure release binaries for `$0/month`.
+- **Azure B-Series VM (Optional)**: If you ever want a 24/7 always-on Horizon Rust server instead of hosting on your PC, a Linux B2s VM runs `horizon-server` smoothly on Student credits.
 
 ## Building Locally
-
 ```powershell
-cargo test
 cargo build --release
 ```
-
----
-
-## Repository Layout
-
-```text
-src/main.rs                     # Native Rust egui launcher GUI
-src/ui_kit.rs                   # Midnight Navy UI kit, spring physics & skin preview
-src/horizon.rs                  # Engine discovery, offline launch, skins, packs, mods & LAN firewall
-src/mojang.rs                   # Official vanilla version, library, asset & Java runtime sync
-build.rs                        # Windows executable icon & version metadata embedding
-installer/Horizon-Offline.iss   # Inno Setup 6 Windows installer (supports /DPayloadDir)
-.github/workflows/release.yml   # Automated test, build & Inno Setup release workflow
-scripts/allow-lan-firewall.ps1  # Windows Defender Firewall LAN rules helper (TCP + UDP 4445)
-```
-
-## License
-
-Launcher code and scripts are MIT — see [LICENSE](LICENSE). Bundled Horizon engine binaries are built from [horizon-rust/horizon](https://github.com/horizon-rust/horizon) and are subject to Horizon's LGPL-3.0-or-later license (shipped in `horizon/LICENSE` and `horizon/LICENSES/`). Minecraft is a trademark of Mojang AB / Microsoft Corporation; this project never distributes Mojang game files or assets.
+Outputs:
+- `target\release\rustcraft.exe`
+- `target\release\rustcraft-installer.exe`
