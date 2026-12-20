@@ -4,6 +4,7 @@ use rustcraft_core::config::LauncherConfig;
 use rustcraft_core::engine::download_and_install_engine;
 use rustcraft_core::local_http::start_local_ui_server;
 use rustcraft_core::paths::RustCraftPaths;
+use rustcraft_core::updater::download_latest_launcher_binary;
 use rustcraft_core::windows_ops::{
     add_firewall_rules, check_firewall_rules_exist, create_shortcut, desktop_shortcut_path,
     perform_clean_uninstall, perform_custom_uninstall, register_uninstall_entry,
@@ -255,10 +256,17 @@ fn run_install_flow(
         fs::copy(&source_launcher, &target_launcher)
             .map_err(|e| format!("Failed to copy rustcraft.exe: {}", e))?;
         steps_done.push("Installed rustcraft.exe and rustcraft-installer.exe into bin/.".to_string());
-    } else if target_launcher.exists() {
-        steps_done.push("Verified rustcraft.exe in bin/.".to_string());
+    } else if !target_launcher.exists() || opts.clean_install {
+        let p = Arc::clone(progress);
+        let ver = download_latest_launcher_binary(&target_launcher, move |frac, text| {
+            set_progress(&p, true, 0.22 + frac * 0.14, &text);
+        })?;
+        steps_done.push(format!(
+            "Downloaded rustcraft.exe v{} from GitHub Releases into bin/.",
+            ver
+        ));
     } else {
-        steps_done.push("Note: place rustcraft.exe alongside installer to bundle automatically.".to_string());
+        steps_done.push("Verified rustcraft.exe in bin/.".to_string());
     }
 
     let mut cfg = LauncherConfig::load(&paths);

@@ -159,6 +159,72 @@ pub fn check_for_updates() -> Result<UpdateInfo, String> {
     })
 }
 
+/// Downloads `rustcraft.exe` from the latest GitHub Release (or Azure Blob fallback) directly
+/// into `dest_path` so `rustcraft-installer.exe` works as a standalone single-file installer.
+pub fn download_latest_launcher_binary<F>(
+    dest_path: &std::path::Path,
+    mut on_progress: F,
+) -> Result<String, String>
+where
+    F: FnMut(f32, String),
+{
+    on_progress(0.02, "Finding latest RustCraft launcher release...".to_string());
+    let info = check_for_updates()?;
+    let url = info.launcher_download_url.ok_or_else(|| {
+        "No rustcraft.exe asset found in the latest GitHub Release or Azure manifest.".to_string()
+    })?;
+
+    if let Some(parent) = dest_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(300))
+        .user_agent(format!("RustCraft-Installer/{}", APP_VERSION))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let mut resp = client
+        .get(&url)
+        .send()
+        .map_err(|e| format!("Failed to download rustcraft.exe: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("Release server returned HTTP {}", resp.status()));
+    }
+
+    let total = resp.content_length().unwrap_or(6_400_000) as f64;
+    let tmp = dest_path.with_extension("exe.tmp");
+    let mut file = File::create(&tmp).map_err(|e| e.to_string())?;
+    let mut buf = [0u8; 65536];
+    let mut downloaded = 0u64;
+    let mut last_pct = 0u32;
+
+    loop {
+        let n = resp.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        downloaded += n as u64;
+        let pct = ((downloaded as f64 / total) * 100.0) as u32;
+        if pct > last_pct {
+            last_pct = pct;
+            on_progress(
+                (downloaded as f64 / total) as f32,
+                format!(
+                    "Downloading rustcraft.exe v{} ({:.1} / {:.1} MB)...",
+                    info.latest_version,
+                    downloaded as f64 / 1_048_576.0,
+                    total / 1_048_576.0
+                ),
+            );
+        }
+    }
+    drop(file);
+    fs::rename(&tmp, dest_path).map_err(|e| e.to_string())?;
+    Ok(info.latest_version)
+}
+
 /// Downloads the updated `rustcraft.exe` (and optional `rustcraft-installer.exe`) and spawns
 /// a detached Windows swapper that replaces the running binary and relaunches automatically.
 pub fn download_and_apply_update<F>(
