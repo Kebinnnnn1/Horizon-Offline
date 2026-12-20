@@ -447,17 +447,22 @@ pub fn perform_custom_uninstall(
     }
 
     if !deferred_cmds.is_empty() {
-        let joined = deferred_cmds.join(" & ");
-        let mut cmd = Command::new("cmd");
-        cmd.args([
-            "/C",
-            &format!("ping 127.0.0.1 -n 3 > nul & {}", joined),
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-        #[cfg(windows)]
-        cmd.creation_flags(CREATE_NO_WINDOW);
-        let _ = cmd.spawn();
+        let bat_path = std::env::temp_dir().join(format!("rustcraft-cleanup-{}.bat", std::process::id()));
+        let mut bat_content = String::from("@echo off\r\nping 127.0.0.1 -n 3 > nul\r\n");
+        for c in &deferred_cmds {
+            bat_content.push_str(c);
+            bat_content.push_str("\r\n");
+        }
+        bat_content.push_str("del \"%~f0\"\r\n");
+        if fs::write(&bat_path, bat_content).is_ok() {
+            let mut cmd = Command::new("cmd");
+            cmd.args(["/C", &bat_path.to_string_lossy()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            #[cfg(windows)]
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            let _ = cmd.spawn();
+        }
     }
 
     Ok(report)

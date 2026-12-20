@@ -303,16 +303,18 @@ where
     let cur_str = current_exe.to_string_lossy().to_string();
     let new_str = staged_exe.to_string_lossy().to_string();
 
+    // Write a clean temporary .bat script to avoid Rust/Windows cmd.exe quote-escaping issues
+    let bat_path = std::env::temp_dir().join(format!("rustcraft-update-{}.bat", std::process::id()));
+    let bat_content = format!(
+        "@echo off\r\nping 127.0.0.1 -n 3 > nul\r\nmove /Y \"{}\" \"{}\" > nul\r\nstart \"\" \"{}\"\r\ndel \"%~f0\"\r\n",
+        new_str, cur_str, cur_str
+    );
+    fs::write(&bat_path, bat_content).map_err(|e| format!("Failed to write updater script: {}", e))?;
+
     let mut cmd = Command::new("cmd");
-    cmd.args([
-        "/C",
-        &format!(
-            "ping 127.0.0.1 -n 2 > nul & move /Y \"{}\" \"{}\" > nul & start \"\" \"{}\"",
-            new_str, cur_str, cur_str
-        ),
-    ])
-    .stdout(Stdio::null())
-    .stderr(Stdio::null());
+    cmd.args(["/C", &bat_path.to_string_lossy()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
     cmd.spawn()
