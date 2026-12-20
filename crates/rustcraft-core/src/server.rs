@@ -72,7 +72,16 @@ pub struct ServerSettings {
     pub low_memory: bool,
     pub parallel_tick: bool,
     pub legacy_combat: bool,
+    #[serde(default)]
+    pub villager_lobotomize: bool,
+    #[serde(default = "default_max_collisions")]
+    pub max_collisions: u32,
+    #[serde(default = "default_max_ticking")]
+    pub max_viewed_ticking_chunks: u32,
 }
+
+fn default_max_collisions() -> u32 { 8 }
+fn default_max_ticking() -> u32 { 441 }
 
 impl Default for ServerSettings {
     fn default() -> Self {
@@ -93,6 +102,9 @@ impl Default for ServerSettings {
             low_memory: false,
             parallel_tick: true,
             legacy_combat: false,
+            villager_lobotomize: false,
+            max_collisions: 8,
+            max_viewed_ticking_chunks: 441,
         }
     }
 }
@@ -424,11 +436,22 @@ pub fn server_action(paths: &RustCraftPaths, id: &str, action: &str) -> Result<S
 }
 
 pub fn server_cmd(paths: &RustCraftPaths, id: &str, command_str: &str) -> Result<String, String> {
+    let trimmed = command_str.trim();
+    let lower = trimmed.to_lowercase();
+    // Support custom `/revive <name>` and `/revice <name>` Hardcore revive commands directly from console
+    for prefix in ["/revive ", "revive ", "/revice ", "revice "] {
+        if lower.starts_with(prefix) {
+            let player = trimmed[prefix.len()..].trim();
+            return revive_hardcore_player(paths, id, player);
+        }
+    }
+
     let exe = paths.horizon_server_exe();
     let dir = paths.servers_dir().join(id);
     let mut cmd = Command::new(&exe);
     cmd.arg("--dir").arg(&dir).arg("cmd");
-    for part in command_str.split_whitespace() {
+    let clean_cmd = trimmed.trim_start_matches('/');
+    for part in clean_cmd.split_whitespace() {
         cmd.arg(part);
     }
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -558,6 +581,9 @@ pub fn read_server_settings(paths: &RustCraftPaths, id: &str) -> Result<ServerSe
                 if let Ok(n) = val.parse() { s.simulation_distance = n; }
             }
             ("[server]", "accept_older_clients") => s.accept_older_clients = val == "true",
+            ("[server]", "max_viewed_ticking_chunks") => {
+                if let Ok(n) = val.parse() { s.max_viewed_ticking_chunks = n; }
+            }
             ("[world]", "name") => s.world_name = val.to_string(),
             ("[world]", "game_mode") => s.game_mode = val.to_string(),
             ("[world]", "difficulty") => s.difficulty = val.to_string(),
@@ -566,6 +592,10 @@ pub fn read_server_settings(paths: &RustCraftPaths, id: &str) -> Result<ServerSe
             ("[engine]", "low_memory") => s.low_memory = val == "true",
             ("[engine]", "parallel_tick") => s.parallel_tick = val == "true",
             ("[combat]", "legacy") => s.legacy_combat = val == "true",
+            ("[entities]", "villager_lobotomize") => s.villager_lobotomize = val == "true",
+            ("[entities]", "max_collisions") => {
+                if let Ok(n) = val.parse() { s.max_collisions = n; }
+            }
             _ => {}
         }
     }
@@ -585,6 +615,9 @@ pub fn write_server_settings(
     let mut section = String::new();
     let mut saw_combat_section = false;
     let mut wrote_legacy = false;
+    let mut saw_entities_section = false;
+    let mut wrote_villager = false;
+    let mut wrote_collisions = false;
 
     for line in content.lines() {
         let trimmed = line.trim();
@@ -592,6 +625,8 @@ pub fn write_server_settings(
             section = trimmed.to_string();
             if section == "[combat]" {
                 saw_combat_section = true;
+            } else if section == "[entities]" {
+                saw_entities_section = true;
             }
             out.push(line.to_string());
             continue;
@@ -608,6 +643,7 @@ pub fn write_server_settings(
                     ("[server]", "view_distance") => Some(format!("view_distance = {}", s.view_distance)),
                     ("[server]", "simulation_distance") => Some(format!("simulation_distance = {}", s.simulation_distance)),
                     ("[server]", "accept_older_clients") => Some(format!("accept_older_clients = {}", s.accept_older_clients)),
+                    ("[server]", "max_viewed_ticking_chunks") => Some(format!("max_viewed_ticking_chunks = {}", s.max_viewed_ticking_chunks)),
                     ("[world]", "game_mode") => Some(format!("game_mode = \"{}\"", s.game_mode)),
                     ("[world]", "difficulty") => Some(format!("difficulty = \"{}\"", s.difficulty)),
                     ("[world]", "hardcore") => Some(format!("hardcore = {}", s.hardcore)),
@@ -617,6 +653,14 @@ pub fn write_server_settings(
                     ("[combat]", "legacy") => {
                         wrote_legacy = true;
                         Some(format!("legacy = {}", s.legacy_combat))
+                    }
+                    ("[entities]", "villager_lobotomize") => {
+                        wrote_villager = true;
+                        Some(format!("villager_lobotomize = {}", s.villager_lobotomize))
+                    }
+                    ("[entities]", "max_collisions") => {
+                        wrote_collisions = true;
+                        Some(format!("max_collisions = {}", s.max_collisions))
                     }
                     _ => None,
                 };
@@ -633,6 +677,12 @@ pub fn write_server_settings(
         out.push(String::new());
         out.push("[combat]".to_string());
         out.push("legacy = true".to_string());
+    }
+    if (s.villager_lobotomize || s.max_collisions != 0) && !saw_entities_section && !wrote_villager && !wrote_collisions {
+        out.push(String::new());
+        out.push("[entities]".to_string());
+        out.push(format!("villager_lobotomize = {}", s.villager_lobotomize));
+        out.push(format!("max_collisions = {}", s.max_collisions));
     }
 
     fs::write(&toml_path, out.join("\n")).map_err(|e| e.to_string())
@@ -687,7 +737,7 @@ pub fn list_server_content(
     let mut items = Vec::new();
     if let Ok(entries) = fs::read_dir(&dir) {
         for entry in entries.flatten() {
-            let p = entry.path();
+            let _p = entry.path();
             let file_name = entry.file_name().to_string_lossy().to_string();
             if file_name.starts_with('.') {
                 continue;

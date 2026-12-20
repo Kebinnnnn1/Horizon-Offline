@@ -1498,10 +1498,24 @@
           <div class="between"><span class="label">Offline Mode</span><button class="switch" id="scOffline" type="button" onclick="this.classList.toggle('on')"></button></div>
           <div class="between"><span class="label">Whitelist</span><button class="switch" id="scWhitelist" type="button" onclick="this.classList.toggle('on')"></button></div>
           <div class="between"><span class="label">Accept Older Clients</span><button class="switch" id="scOlderClients" type="button" onclick="this.classList.toggle('on')"></button></div>
-          <div class="between"><span class="label">Parallel Tick</span><button class="switch" id="scParallel" type="button" onclick="this.classList.toggle('on')"></button></div>
-          <div class="between"><span class="label">Low Memory Mode</span><button class="switch" id="scLowMem" type="button" onclick="this.classList.toggle('on')"></button></div>
-          <div class="between"><span class="label">Legacy 1.8.9 PvP</span><button class="switch" id="scLegacyPvp" type="button" onclick="this.classList.toggle('on')"></button></div>
           <div class="between"><span class="label">Generate Structures</span><button class="switch" id="scStructures" type="button" onclick="this.classList.toggle('on')"></button></div>
+          <div class="between"><span class="label">Legacy 1.8.9 PvP</span><button class="switch" id="scLegacyPvp" type="button" onclick="this.classList.toggle('on')"></button></div>
+        </div>
+
+        <hr style="border: none; border-top: 1px solid var(--border); margin: 6px 0;" />
+        <div class="eyebrow eyebrow-accent" style="margin-bottom: 2px;">[ SERVER PERFORMANCE &amp; ENTITY TUNING ]</div>
+        <div class="grid-2" style="gap: 10px;">
+          <div class="between"><span class="label">Parallel Rust Tick</span><button class="switch" id="scParallel" type="button" onclick="this.classList.toggle('on')"></button></div>
+          <div class="between"><span class="label">Low Memory Mode</span><button class="switch" id="scLowMem" type="button" onclick="this.classList.toggle('on')"></button></div>
+          <div class="between"><span class="label">Villager Lobotomize (TPS Boost)</span><button class="switch" id="scVillagerLob" type="button" onclick="this.classList.toggle('on')"></button></div>
+          <div class="field">
+            <label class="label">Max Mob Collisions (0 = Vanilla)</label>
+            <input class="input" id="scMaxCollisions" type="number" min="0" max="64" />
+          </div>
+          <div class="field">
+            <label class="label">Max Ticking Chunks / Player</label>
+            <input class="input" id="scMaxTicking" type="number" min="64" max="4489" />
+          </div>
         </div>
       </div>
 
@@ -2471,7 +2485,7 @@
           </div>
         </div>
         <div class="row mt-12">
-          <input class="input" id="cmd-${esc(s.id)}" placeholder="Send console command (e.g. list, say Hello, op RustPlayer)..." style="flex: 1;" />
+          <input class="input" id="cmd-${esc(s.id)}" placeholder="Send command (e.g. /revive Name, /revice Name, list, op Name)..." style="flex: 1;" />
           <button class="btn btn-secondary btn-sm" onclick="sendServerCmd('${esc(s.id)}')">Send</button>
         </div>
         <div class="console-box mt-12" id="logs-${esc(s.id)}" style="display: none;"></div>
@@ -2718,6 +2732,9 @@
       document.getElementById("scLowMem").classList.toggle("on", !!s.low_memory);
       document.getElementById("scLegacyPvp").classList.toggle("on", !!s.legacy_combat);
       document.getElementById("scStructures").classList.toggle("on", !!s.generate_structures);
+      document.getElementById("scVillagerLob").classList.toggle("on", !!s.villager_lobotomize);
+      document.getElementById("scMaxCollisions").value = s.max_collisions ?? 8;
+      document.getElementById("scMaxTicking").value = s.max_viewed_ticking_chunks ?? 441;
       renderServerContentLists(data.mods || [], data.resourcepacks || []);
       document.getElementById("modalServerConfig").classList.add("open");
     } catch (e) { toast(e.message, true); }
@@ -2762,6 +2779,9 @@
       low_memory: document.getElementById("scLowMem").classList.contains("on"),
       legacy_combat: document.getElementById("scLegacyPvp").classList.contains("on"),
       generate_structures: document.getElementById("scStructures").classList.contains("on"),
+      villager_lobotomize: document.getElementById("scVillagerLob").classList.contains("on"),
+      max_collisions: parseInt(document.getElementById("scMaxCollisions").value, 10) || 0,
+      max_viewed_ticking_chunks: parseInt(document.getElementById("scMaxTicking").value, 10) || 441,
     };
     try {
       const res = await api("save_server_settings", { id: activeConfigServerId, settings });
