@@ -256,6 +256,7 @@ pub fn create_hosted_server(
         .map_err(|e| format!("Failed to initialize server: {}", e))?;
 
     if out.status.success() {
+        ensure_server_toml_engine_paths(paths, &dir);
         Ok(clean_id)
     } else {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -283,6 +284,10 @@ pub fn server_action(paths: &RustCraftPaths, id: &str, action: &str) -> Result<S
     let allowed = ["start", "stop", "restart", "backup"];
     if !allowed.contains(&action) {
         return Err(format!("Unsupported server action: {}", action));
+    }
+
+    if action == "start" || action == "restart" {
+        ensure_server_toml_engine_paths(paths, &dir);
     }
 
     let mut cmd = Command::new(&exe);
@@ -362,4 +367,38 @@ pub fn delete_hosted_server(paths: &RustCraftPaths, id: &str) -> Result<(), Stri
         fs::remove_dir_all(dir).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// Ensures `[engine]` in `server.toml` points to RustCraft's managed `horizon-client.exe`
+/// and prepared `resources/26.4` directory so `horizon-server start` works on the first click.
+fn ensure_server_toml_engine_paths(paths: &RustCraftPaths, server_dir: &std::path::Path) {
+    let toml_path = server_dir.join("server.toml");
+    let Ok(content) = fs::read_to_string(&toml_path) else {
+        return;
+    };
+    let res_str = paths
+        .resources_dir()
+        .to_string_lossy()
+        .replace('\\', "/");
+    let cli_str = paths
+        .horizon_client_exe()
+        .to_string_lossy()
+        .replace('\\', "/");
+
+    let mut out = Vec::new();
+    let mut in_engine = false;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_engine = trimmed == "[engine]";
+        }
+        if in_engine && trimmed.starts_with("resources = \"\"") {
+            out.push(format!("resources = \"{}\"", res_str));
+        } else if in_engine && trimmed.starts_with("path = \"\"") {
+            out.push(format!("path = \"{}\"", cli_str));
+        } else {
+            out.push(line.to_string());
+        }
+    }
+    let _ = fs::write(&toml_path, out.join("\n"));
 }
