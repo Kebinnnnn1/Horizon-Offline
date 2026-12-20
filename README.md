@@ -1,3 +1,16 @@
+<p align="center">
+  <img src="assets/banner.png" alt="RustCraft — Horizon Engine 26.4" width="100%" />
+</p>
+
+<p align="center">
+  <a href="https://github.com/Kebinnnnn1/Horizon-Offline/releases/latest">
+    <img src="https://img.shields.io/github/v/release/Kebinnnnn1/Horizon-Offline?style=flat-square&color=FF5A00&label=Release" alt="Latest Release" />
+  </a>
+  <img src="https://img.shields.io/badge/Horizon_Engine-26.4-FF5A00?style=flat-square" alt="Horizon Engine 26.4" />
+  <img src="https://img.shields.io/badge/Built_With-Rust-0F0F10?style=flat-square&logo=rust&logoColor=FF5A00" alt="Built with Rust" />
+  <img src="https://img.shields.io/badge/Platform-Windows_x64-2563EB?style=flat-square" alt="Windows x64" />
+</p>
+
 # RustCraft (Horizon Offline)
 
 An offline-first, pure-Rust launcher, server host, auto-updater, and custom installer for **Horizon Engine 26.4** (Minecraft: Java Edition rewritten in Rust), styled after [rustify.rs](https://rustify.rs/).

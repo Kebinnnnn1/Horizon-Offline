@@ -766,6 +766,68 @@
   .modal-backdrop.open .modal { transform: translateY(0) scale(1); }
   .modal-title { font-size: 17px; font-weight: 600; margin-bottom: 14px; }
 
+  /* Red Notification Badge for App Updates */
+  .nav-btn { position: relative; }
+  .red-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    margin-left: 5px;
+    border-radius: 999px;
+    background: #EF4444;
+    color: #FFFFFF;
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1;
+    box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.22);
+    vertical-align: middle;
+    animation: badgePulse 2.2s ease-in-out infinite;
+  }
+  @keyframes badgePulse {
+    0%, 100% { box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.25); }
+    50% { box-shadow: 0 0 0 5px rgba(239, 68, 68, 0.08); }
+  }
+
+  /* Interactive Update Toast Banner */
+  .update-toast {
+    position: fixed;
+    bottom: 22px;
+    right: 22px;
+    width: 356px;
+    background: #FFFFFF;
+    border: 1px solid rgba(239, 68, 68, 0.28);
+    border-radius: 16px;
+    padding: 15px 16px;
+    box-shadow: 0 14px 40px rgba(15, 15, 16, 0.16), 0 0 0 1px rgba(239, 68, 68, 0.08);
+    z-index: 75;
+    opacity: 0;
+    transform: translateY(14px) scale(0.98);
+    pointer-events: none;
+    transition: all 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .update-toast.show {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    pointer-events: auto;
+  }
+  .changelog-box {
+    background: var(--muted);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px 14px;
+    font-size: 12.5px;
+    line-height: 1.6;
+    color: var(--ink-2);
+    max-height: 240px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    user-select: text;
+  }
+
   /* Toast */
   .toast {
     position: fixed;
@@ -1167,6 +1229,7 @@
         </div>
         <div class="row">
           <button class="btn btn-secondary btn-sm" id="btnCheckUpdate" onclick="checkAppUpdate(false)">Check for Updates</button>
+          <button class="btn btn-secondary btn-sm" id="btnViewChangelog" style="display: none;" onclick="openChangelogModal()">Changelog</button>
           <button class="btn btn-primary btn-sm" id="btnApplyUpdate" style="display: none;" onclick="applyAppUpdate()">Download &amp; Restart</button>
           <button class="btn btn-secondary btn-sm" id="btnOpenReleases" onclick="openReleasesPage()">GitHub ↗</button>
         </div>
@@ -1321,6 +1384,42 @@
   </div>
 </div>
 
+<div class="modal-backdrop" id="modalChangelog">
+  <div class="modal" style="max-width: 520px;">
+    <div class="between" style="margin-bottom: 6px;">
+      <div class="eyebrow eyebrow-accent" style="margin: 0;">[ RELEASE CHANGELOG ]</div>
+      <span class="badge badge-danger" id="clVersionBadge"><span class="dot"></span>v1.0.0</span>
+    </div>
+    <div class="modal-title" id="clTitle">RustCraft Update Available</div>
+    <div class="item-sub" id="clMeta" style="margin-bottom: 12px;">Source: GitHub Releases</div>
+    <div class="changelog-box" id="clBody">No release notes provided.</div>
+    <div class="between mt-18">
+      <button class="btn btn-secondary btn-sm" onclick="closeModals()">Later</button>
+      <div class="row">
+        <button class="btn btn-secondary btn-sm" onclick="openReleasesPage()">GitHub ↗</button>
+        <button class="btn btn-primary btn-sm" id="clApplyBtn" onclick="closeModals(); switchView('settings'); applyAppUpdate();">Download &amp; Restart</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="update-toast" id="updateToast">
+  <div class="between" style="margin-bottom: 6px;">
+    <div class="row" style="gap: 7px;">
+      <span class="red-badge" style="margin: 0; min-width: 8px; height: 8px; padding: 0;"></span>
+      <span style="font-size: 13.5px; font-weight: 600; color: var(--ink);" id="utTitle">Update Available</span>
+    </div>
+    <button class="win-btn" style="width: 24px; height: 24px;" onclick="dismissUpdateToast()" title="Dismiss">
+      <svg width="10" height="10" viewBox="0 0 12 12"><path d="M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+  <div class="item-sub" id="utSummary" style="margin-bottom: 11px; white-space: normal; line-height: 1.45;">A new version of RustCraft is ready to install.</div>
+  <div class="row" style="gap: 8px;">
+    <button class="btn btn-primary btn-sm" onclick="dismissUpdateToast(); switchView('settings'); applyAppUpdate();">Update Now</button>
+    <button class="btn btn-secondary btn-sm" onclick="dismissUpdateToast(); openChangelogModal();">View Changelog</button>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script>
@@ -1470,6 +1569,37 @@
   }
 
   let latestUpdateInfo = null;
+  let notifiedUpdateVersion = null;
+
+  function openChangelogModal() {
+    if (!latestUpdateInfo) return;
+    document.getElementById("clVersionBadge").innerHTML = `<span class="dot"></span>v${esc(latestUpdateInfo.latest_version)}`;
+    document.getElementById("clTitle").textContent = `RustCraft v${latestUpdateInfo.latest_version}`;
+    const pub = (latestUpdateInfo.published_at || "").slice(0, 10);
+    document.getElementById("clMeta").textContent =
+      `Installed: v${latestUpdateInfo.current_version} • Source: ${latestUpdateInfo.source}` + (pub ? ` • Released ${pub}` : "");
+    document.getElementById("clBody").textContent =
+      latestUpdateInfo.release_notes || "No release notes provided.";
+    document.getElementById("clApplyBtn").style.display =
+      latestUpdateInfo.update_available && latestUpdateInfo.launcher_download_url ? "inline-flex" : "none";
+    document.getElementById("modalChangelog").classList.add("open");
+  }
+
+  function showUpdateToast(info) {
+    document.getElementById("utTitle").textContent = `Update v${info.latest_version} Available`;
+    const firstLine = (info.release_notes || "New release ready to install.")
+      .split("\n")
+      .map(s => s.replace(/^#+\s*/, "").trim())
+      .find(Boolean) || "New release ready to install.";
+    document.getElementById("utSummary").textContent =
+      firstLine.length > 110 ? firstLine.slice(0, 107) + "..." : firstLine;
+    document.getElementById("updateToast").classList.add("show");
+  }
+
+  function dismissUpdateToast() {
+    document.getElementById("updateToast").classList.remove("show");
+  }
+
   async function checkAppUpdate(silent = false) {
     const btn = document.getElementById("btnCheckUpdate");
     if (btn) btn.disabled = true;
@@ -1480,17 +1610,22 @@
       const verLine = document.getElementById("updateVersionLine");
       const notesEl = document.getElementById("updateNotesText");
       const applyBtn = document.getElementById("btnApplyUpdate");
+      const clBtn = document.getElementById("btnViewChangelog");
       const settingsBtn = document.getElementById("navSettingsBtn");
 
       verLine.textContent = `Installed: v${info.current_version}  •  Latest: v${info.latest_version}  (${info.source})`;
       notesEl.textContent = info.release_notes || "Up to date.";
+      if (clBtn) clBtn.style.display = info.release_notes ? "inline-flex" : "none";
 
       if (info.update_available && info.launcher_download_url) {
-        badge.className = "badge badge-warn";
-        badge.innerHTML = '<span class="dot"></span>Update Available';
+        badge.className = "badge badge-danger";
+        badge.innerHTML = `<span class="dot"></span>v${esc(info.latest_version)} Available`;
         applyBtn.style.display = "inline-flex";
-        settingsBtn.innerHTML = 'Settings <span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:#FF5A00;margin-left:4px;vertical-align:middle;"></span>';
-        if (!silent) toast(`Update v${info.latest_version} available!`);
+        settingsBtn.innerHTML = 'Settings <span class="red-badge">1</span>';
+        if (notifiedUpdateVersion !== info.latest_version || !silent) {
+          notifiedUpdateVersion = info.latest_version;
+          showUpdateToast(info);
+        }
       } else {
         badge.className = "badge badge-success";
         badge.innerHTML = '<span class="dot"></span>Up to Date';
@@ -1505,6 +1640,9 @@
       if (btn) btn.disabled = false;
     }
   }
+
+  // Periodic background auto-update check every 15 minutes
+  setInterval(() => checkAppUpdate(true), 15 * 60 * 1000);
 
   async function applyAppUpdate() {
     if (!latestUpdateInfo || !latestUpdateInfo.launcher_download_url) return;
